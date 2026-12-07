@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 A **macOS multi-project Git client** built with `nsh` (TSX + QuickJS native runtime). Add multiple local project folders and GitDock automatically discovers all Git repositories inside, presenting branches, commit history, and working tree changes in a clean three-pane layout.
 
-![GitDock Preview](docs/product-redacted.png)
+![GitDock Preview](docs/preview.png)
 
 ## Layout Overview
 
