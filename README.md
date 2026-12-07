@@ -1,68 +1,72 @@
 # GitDock
 
-GitDock 是一款基于 nsh 框架（TSX + QuickJS 原生运行时）开发的 **macOS 多项目 Git 管理工具**。把多个本地项目文件夹添加进来，它会自动扫描其中的 Git 仓库，并以三栏布局集中展示分支、提交历史与工作区变更，常用的 Git 操作都能在界面里完成。
+English | [简体中文](README.zh-CN.md)
 
-## 界面布局
+A **macOS multi-project Git client** built with `nsh` (TSX + QuickJS native runtime). Add multiple local project folders and GitDock automatically discovers all Git repositories inside, presenting branches, commit history, and working tree changes in a clean three-pane layout.
 
-| 左栏：项目 | 中栏：Git 历史 | 右栏：变更与提交 |
+![GitDock Preview](docs/preview.png)
+
+## Layout Overview
+
+| Left Pane: Projects | Center Pane: Git History | Right Pane: Changes & Commit |
 | --- | --- | --- |
-| 按项目分组展示仓库与当前分支 | 彩色 Git Graph、提交详情与文件差异 | 暂存、提交、推送、拉取 |
+| Repositories grouped by project folder with current branch | Color-coded Git Graph, commit details & file diffs | Stage, commit, push, and pull |
 
-## 功能特性
+## Features
 
-### 项目与仓库
-- 添加任意本地文件夹（支持目录选择器、路径输入和拖拽），自动递归识别其中的 Git 仓库
-- 项目本身就是仓库时单层直达；包含多个仓库时按分组折叠展示
-- 侧边栏支持筛选项目、仓库和分支，右键可在访达中显示、刷新或移除项目
+### Projects & Repositories
+- Add any local folder via folder picker, path input, or drag-and-drop; recursively discovers Git repositories
+- Standalone repositories open directly at the top level; multi-repo folders are grouped and collapsible
+- Filter projects, repositories, and branches in the sidebar; right-click to reveal in Finder, refresh, or remove
 
-### Git 历史
-- 彩色 Git Graph 拓扑图，合并提交与 HEAD 有独立标记
-- 分支、远程分支、Tag 以徽标展示；引用过多时折叠为 `+N`，详情面板可查看全部
-- 顶部下拉可切换为「当前分支 / 全部分支 / 任意本地或远程分支」，**只查看记录，不会 checkout**
-- 按提交说明、作者、Hash、引用名实时筛选
-- 点击提交查看完整信息、改动文件及增删行数，点击文件查看 Diff；详情面板高度可拖拽
-- 各列内容过长时单行省略，不会覆盖相邻列
+### Git History
+- Color-coded Git Graph topology with distinct markers for `HEAD` and merge commits
+- Branch, remote branch, and tag badges; collapses extra badges into `+N` with full list in the detail panel
+- Top dropdown to view **Current Branch / All Branches / Any Local or Remote Branch** without running `checkout`
+- Real-time filtering by commit message, author, hash, or ref name
+- Inspect full commit messages, changed files, line stats, and file diffs in a resizable detail panel
+- Strict column clipping with single-line ellipsis so long content never overlaps adjacent columns
 
-### 提交历史右键菜单
-- **Cherry-Pick**：合并提交自动按 `-m 1` 应用，冲突时给出提示并刷新工作区
-- **从此提交新建分支…**：可选择创建后是否立即切换
-- **新建标签…**：
-  - 留空说明创建轻量标签，填写说明创建附注标签
-  - 根据当前提交最近一次 Tag **智能推荐名称**：日期替换为当天，序列号递增，跨天从 `001` 重新开始（如 `v2026-12-01.sync.001` → `v2026-12-07.sync.001`）；识别不出日期或序号规则时不推荐
-  - 可勾选「创建后推送标签到远程」
+### Commit Context Menu
+- **Cherry-Pick**: Automatically passes `-m 1` for merge commits; alerts on conflicts and refreshes working tree
+- **New Branch from Here…**: Optionally check out the new branch immediately after creation
+- **New Tag…**:
+  - Create lightweight tags (empty message) or annotated tags (with message)
+  - **Smart tag name suggestion** based on the latest reachable tag: updates dates to today, increments trailing sequence numbers, and resets sequence numbers to `001` when the date changes (e.g., `v2026-12-01.sync.001` → `v2026-12-07.sync.001`); skips suggestion if no date/sequence pattern matches
+  - Optional **Push tag to remote** checkbox
 
-### 分支管理
-- 分支切换与管理面板：搜索、检出、基于任意分支新建、合并、变基、重命名、删除（含强制删除确认）
-- 设置或取消上游分支，Fetch / Pull / Push
+### Branch Management
+- Unified branch manager dialog: search, checkout, create from any branch, merge, rebase, rename, and delete (with force-delete confirmation)
+- Set or unset upstream tracking branches; Fetch / Pull / Push support
 
-### 变更与提交
-- 已暂存、未暂存、未跟踪分组展示，支持目录树和平铺两种视图
-- 文件、目录级别的暂存 / 取消暂存 / 放弃修改，附带增删行数统计
-- 提交、提交并推送、拉取、推送，缺少上游时提供「推送并关联」和「设置上游」入口
-- 变更与提交栏可关闭，并在历史顶部一键重新打开，状态会被记住
+### Changes & Commit
+- Grouped by Staged, Unstaged, and Untracked files with Tree and Flat view modes
+- File-level and directory-level stage, unstage, and discard with line addition/deletion stats
+- Commit, Commit & Push, Pull, and Push; quick "Push & Track" and "Set Upstream" actions when upstream is missing
+- Collapsible Changes & Commit pane with a toggle button in the history toolbar and persisted visibility state
 
-## 开发
+## Development
 
-需要安装 `nsh` 命令行工具。
+Requires the `nsh` CLI.
 
 ```bash
-nsh dev                        # 开发模式运行（热重载）
-nsh check                      # 类型检查
-nsh test                       # 运行自动化测试
-nsh package --target macos     # 打包 macOS 应用，产物位于 .nsh/out/GitDock.app
+nsh dev                        # Run in development mode with hot reload
+nsh check                      # Type check with TypeScript
+nsh test                       # Run automated tests
+nsh package --target macos     # Package macOS app (.nsh/out/GitDock.app)
 ```
 
-## 项目结构
+## Project Structure
 
 ```
-App.tsx                  应用入口：窗口、菜单与三栏布局
-nsh.json                 应用配置（名称、图标、权限）
-src/components/          界面组件（侧边栏、历史、变更、各类弹窗、图标）
-src/services/            Git 命令封装、仓库扫描、Graph 布局、本地存储
-src/store/               状态管理（工作区、仓库详情）
-App.test.tsx             自动化测试
+App.tsx                  Entry point: window, application menu, and three-pane layout
+nsh.json                 App configuration (name, bundle ID, icon, capabilities)
+src/components/          UI components (sidebar, history, changes, dialogs, icons)
+src/services/            Git CLI wrapper, repo scanner, graph layout, local storage
+src/store/               Reactive stores (workspace & repository detail)
+App.test.tsx             Automated test suite
 ```
 
-## 说明
+## Notes
 
-GitDock 通过系统 `git` 命令执行操作，认证（SSH、凭据）沿用本机已有配置。
+GitDock executes operations via the system `git` binary and inherits your existing SSH keys and credential helpers.
