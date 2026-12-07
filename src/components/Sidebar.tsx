@@ -1,12 +1,10 @@
-import { Image, Text, View, Scroll } from "nsh";
+import { Text, View, Scroll } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { currentWindow, Menu } from "nsh/desktop";
-import folderClosedIcon from "../../assets/folder-closed.svg";
-import folderOpenIcon from "../../assets/folder-open.svg";
-import repoIcon from "../../assets/repo.svg";
 import { revealInFinder } from "../services/macosBridge";
 import type { FilteredProjectGroup, WorkspaceStore } from "../store/workspaceStore";
 import type { RepoInfo } from "../types";
+import { FolderClosedIcon, FolderOpenIcon, GitBranchIcon } from "./Icons";
 
 export interface SidebarProps {
   store: WorkspaceStore;
@@ -64,56 +62,48 @@ function RepoRow(props: {
           isSelected(),
       }}
     >
-      <View class="flex-row items-center gap-2.5">
-        {/* 仓库状态指示点 */}
-        <View
-          class="size-2 shrink-0 rounded-full"
-          classList={{
-            "bg-blue-500 dark:bg-blue-400": isSelected(),
-            "bg-zinc-400 dark:bg-zinc-500": !isSelected() && !props.repo().isDetached,
-            "bg-amber-500 dark:bg-amber-400": !isSelected() && props.repo().isDetached,
-          }}
-        />
-        <View class="min-w-0 flex-1 gap-0.5">
-          {/* 主标题：仓库名称 */}
-          <View class="flex-row items-center gap-1.5">
-            <Text
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-              class="min-w-0 flex-1 text-[13px] font-medium text-zinc-800 dark:text-zinc-100"
-              classList={{
-                "font-semibold text-blue-600 dark:text-blue-400": isSelected(),
-              }}
-            >
-              {props.repo().name}
-            </Text>
-            <If when={props.isRootRepo?.()}>
-              <View class="rounded bg-zinc-200/75 px-1 py-0.5 dark:bg-zinc-800">
-                <Text class="text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
-                  根
-                </Text>
-              </View>
-            </If>
-          </View>
-          {/* 副标题：当前 Git 分支 */}
-          <View class="flex-row items-center gap-1.5">
-            <View
-              class="size-1.5 shrink-0 rounded-full"
-              classList={{
-                "bg-amber-500 dark:bg-amber-400": props.repo().isDetached,
-                "bg-emerald-500 dark:bg-emerald-400": !props.repo().isDetached,
-              }}
-            />
-            <Text
-              style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-              class="min-w-0 flex-1 text-[11px] font-normal text-zinc-500 dark:text-zinc-400"
-              classList={{
-                "text-amber-600 dark:text-amber-400": props.repo().isDetached,
-                "text-blue-600/90 dark:text-blue-300/90": isSelected() && !props.repo().isDetached,
-              }}
-            >
-              {props.repo().branch}
-            </Text>
-          </View>
+      <View class="min-w-0 flex-1 gap-0.5">
+        {/* 主标题：仓库名称 */}
+        <View class="flex-row items-center gap-1.5">
+          <Text
+            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            class="min-w-0 flex-1 text-[13px] font-medium text-zinc-800 dark:text-zinc-100"
+            classList={{
+              "font-semibold text-blue-600 dark:text-blue-400": isSelected(),
+            }}
+          >
+            {props.repo().name}
+          </Text>
+          <If when={props.isRootRepo?.()}>
+            <View class="rounded bg-zinc-200/75 px-1 py-0.5 dark:bg-zinc-800">
+              <Text class="text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                根
+              </Text>
+            </View>
+          </If>
+        </View>
+        {/* 副标题：当前 Git 分支 */}
+        <View class="flex-row items-center gap-1">
+          <GitBranchIcon
+            size={12}
+            tone={() =>
+              props.repo().isDetached
+                ? "detached"
+                : isSelected()
+                  ? "selected"
+                  : "default"
+            }
+          />
+          <Text
+            style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+            class="min-w-0 flex-1 text-[11px] font-normal text-zinc-500 dark:text-zinc-400"
+            classList={{
+              "text-amber-600 dark:text-amber-400": props.repo().isDetached,
+              "text-blue-600/90 dark:text-blue-300/90": isSelected() && !props.repo().isDetached,
+            }}
+          >
+            {props.repo().branch}
+          </Text>
         </View>
       </View>
     </Button>
@@ -200,17 +190,15 @@ function ProjectGroup(props: {
                 <If
                   when={props.group().effectiveCollapsed}
                   else={
-                    <Image
+                    <FolderOpenIcon
                       testID={`project-icon-open-${props.group().project.name}`}
-                      src={folderOpenIcon}
-                      class="size-4 shrink-0"
+                      size={16}
                     />
                   }
                 >
-                  <Image
+                  <FolderClosedIcon
                     testID={`project-icon-closed-${props.group().project.name}`}
-                    src={folderClosedIcon}
-                    class="size-4 shrink-0"
+                    size={16}
                   />
                 </If>
                 <Text
@@ -241,7 +229,7 @@ function ProjectGroup(props: {
 
             {/* 分组下的 Git 仓库列表 */}
             <If when={!props.group().effectiveCollapsed}>
-              <View class="mt-0.5 pl-2">
+              <View class="mt-0.5 pl-5">
                 <If
                   when={props.group().loading && props.group().repos.length === 0}
                   else={
@@ -319,11 +307,20 @@ function ProjectGroup(props: {
             }}
             class="min-w-0 flex-1 flex-row items-center gap-2.5 px-2.5 py-2"
           >
-            <Image
-              testID={`project-icon-repo-${props.group().project.name}`}
-              src={repoIcon}
-              class="size-4 shrink-0"
-            />
+            <If
+              when={isStandaloneSelected()}
+              else={
+                <FolderClosedIcon
+                  testID={`project-icon-repo-${props.group().project.name}`}
+                  size={16}
+                />
+              }
+            >
+              <FolderOpenIcon
+                testID={`project-icon-repo-${props.group().project.name}`}
+                size={16}
+              />
+            </If>
             <View class="min-w-0 flex-1 gap-0.5">
               <Text
                 style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -334,13 +331,16 @@ function ProjectGroup(props: {
               >
                 {props.group().project.name}
               </Text>
-              <View class="flex-row items-center gap-1.5">
-                <View
-                  class="size-1.5 shrink-0 rounded-full"
-                  classList={{
-                    "bg-amber-500 dark:bg-amber-400": Boolean(props.group().repos[0]?.isDetached),
-                    "bg-emerald-500 dark:bg-emerald-400": !props.group().repos[0]?.isDetached,
-                  }}
+              <View class="flex-row items-center gap-1">
+                <GitBranchIcon
+                  size={12}
+                  tone={() =>
+                    props.group().repos[0]?.isDetached
+                      ? "detached"
+                      : isStandaloneSelected()
+                        ? "selected"
+                        : "default"
+                  }
                 />
                 <Text
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}

@@ -1,12 +1,11 @@
-import { Image, signal, Scroll, Text, View } from "nsh";
+import { signal, Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
-import folderClosedIcon from "../../assets/folder-closed.svg";
-import folderOpenIcon from "../../assets/folder-open.svg";
 import { buildCompactChangeTree, type ChangeDirNode } from "../services/changeTree";
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
 import type { GitFileChange } from "../types";
+import { ChevronIcon, FolderClosedIcon, FolderOpenIcon } from "./Icons";
 
 export interface GitChangesPaneProps {
   workspaceStore: WorkspaceStore;
@@ -215,17 +214,9 @@ function ChangeDirBranch(props: {
         >
           <If
             when={isCollapsed()}
-            else={
-              <Image
-                src={folderOpenIcon}
-                class="size-3.5 shrink-0"
-              />
-            }
+            else={<FolderOpenIcon size={14} />}
           >
-            <Image
-              src={folderClosedIcon}
-              class="size-3.5 shrink-0"
-            />
+            <FolderClosedIcon size={14} />
           </If>
           <Text
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -321,9 +312,11 @@ function ChangeSection(props: {
             onPress={() => collapsed.update((v) => !v)}
             class="min-w-0 flex-1 flex-row items-center gap-1.5"
           >
-            <Text class="w-3 text-center text-[10px] text-zinc-400 dark:text-zinc-500">
-              {collapsed() ? "▸" : "▾"}
-            </Text>
+            <ChevronIcon
+              testID={`section-chevron-${props.sectionKey}`}
+              collapsed={collapsed}
+              size={14}
+            />
             <Text class="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300">
               {props.title}
             </Text>

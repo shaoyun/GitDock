@@ -284,7 +284,7 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
   const selectedRepo = () => props.workspaceStore.selectedRepoDetail();
 
   const graphWidth = () =>
-    Math.max(40, Math.min(props.detailStore.graphLayout().maxCols, 10) * LANE_SPACING + 16);
+    Math.max(54, Math.min(props.detailStore.graphLayout().maxCols, 10) * LANE_SPACING + 16);
 
   const selectedCommitItem = () => {
     const hash = props.detailStore.selectedCommitHash();
@@ -422,22 +422,38 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
             <View class="min-h-0 flex-1">
               {/* 表头栏 */}
               <View class="h-7 flex-row items-center border-b border-zinc-200/80 bg-[#FAFAFB] pr-4 dark:border-zinc-800/90 dark:bg-[#131418]">
-                <View style={{ width: graphWidth() }} class="shrink-0 pl-3">
-                  <Text class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                <View testID="history-header-graph" style={{ width: graphWidth() }} class="shrink-0 pl-3">
+                  <Text
+                    testID="history-header-graph-text"
+                    style={{ numberOfLines: 1 }}
+                    class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                  >
                     Graph
                   </Text>
                 </View>
-                <Text class="min-w-0 flex-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                <Text
+                  style={{ numberOfLines: 1 }}
+                  class="min-w-0 flex-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                >
                   提交说明
                 </Text>
                 <View class="shrink-0 flex-row items-center gap-2.5">
-                  <Text class="w-[78px] text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <Text
+                    style={{ numberOfLines: 1 }}
+                    class="w-[78px] text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                  >
                     时间
                   </Text>
-                  <Text class="w-[84px] text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <Text
+                    style={{ numberOfLines: 1 }}
+                    class="w-[84px] text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                  >
                     作者
                   </Text>
-                  <Text class="w-[58px] text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <Text
+                    style={{ numberOfLines: 1 }}
+                    class="w-[58px] text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                  >
                     Commit
                   </Text>
                 </View>

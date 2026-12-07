@@ -892,6 +892,18 @@ test("提交详情与变更列表在内容溢出时边界不超出窗口且可�
     await app.waitFor("id:standalone-repo-scroll-repo", { timeout: 8000 });
     await app.press("id:standalone-repo-scroll-repo");
     await app.waitFor("id:commit-item-0000001", { timeout: 5000 });
+
+    const graphHeader = app.layout("id:history-header-graph");
+    const graphHeaderText = app.layout("id:history-header-graph-text");
+    const repoVectorIcon = app.layout("id:project-icon-repo-scroll-repo");
+    expect(graphHeader).not.toBeNull();
+    expect(graphHeaderText).not.toBeNull();
+    expect(repoVectorIcon).not.toBeNull();
+    expect(graphHeader!.width).toBeGreaterThanOrEqual(54);
+    expect(graphHeaderText!.height).toBeLessThanOrEqual(18);
+    expect(repoVectorIcon!.width).toBe(16);
+    expect(repoVectorIcon!.height).toBe(16);
+
     await app.press("id:commit-item-0000001");
     await app.waitFor("id:commit-file-src/components/item-1.tsx", { timeout: 5000 });
 
