@@ -299,3 +299,73 @@ export function ChevronIcon(props: {
     />
   );
 }
+
+/**
+ * 原生 Canvas 矢量绘制右侧边栏图标（外框 + 右侧栏分隔），用于打开右侧「变更与提交」栏。
+ */
+export function SidebarRightIcon(props: VectorIconProps) {
+  const size = () => props.size ?? 16;
+
+  return (
+    <Canvas
+      testID={props.testID}
+      style={{ width: size(), height: size() }}
+      class="shrink-0"
+      draw={(cx, { width, height }) => {
+        cx.scale(width / 16, height / 16);
+
+        const dark = colorScheme() === "dark";
+        const stroke = dark ? "#A1A1AA" : "#52525B";
+        cx.strokeStyle = stroke;
+        cx.fillStyle = stroke;
+        cx.lineWidth = 1.4;
+        cx.lineCap = "round";
+        cx.lineJoin = "round";
+
+        drawRoundedRect(cx, 2, 2.75, 12, 10.5, 2);
+        cx.stroke();
+
+        // 右侧栏分隔线
+        cx.beginPath();
+        cx.moveTo(9.75, 2.75);
+        cx.lineTo(9.75, 13.25);
+        cx.stroke();
+
+        // 右侧栏填充块
+        cx.globalAlpha = 0.35;
+        cx.fillRect(10.2, 3.4, 3.2, 9.2);
+        cx.globalAlpha = 1;
+      }}
+    />
+  );
+}
+
+/**
+ * 原生 Canvas 矢量绘制关闭（×）图标。
+ */
+export function CloseIcon(props: VectorIconProps) {
+  const size = () => props.size ?? 14;
+
+  return (
+    <Canvas
+      testID={props.testID}
+      style={{ width: size(), height: size() }}
+      class="shrink-0"
+      draw={(cx, { width, height }) => {
+        cx.scale(width / 16, height / 16);
+
+        const dark = colorScheme() === "dark";
+        cx.strokeStyle = dark ? "#A1A1AA" : "#52525B";
+        cx.lineWidth = 1.7;
+        cx.lineCap = "round";
+
+        cx.beginPath();
+        cx.moveTo(4, 4);
+        cx.lineTo(12, 12);
+        cx.moveTo(12, 4);
+        cx.lineTo(4, 12);
+        cx.stroke();
+      }}
+    />
+  );
+}

@@ -6,6 +6,8 @@ import "./assets/fonts/GoogleSans-Medium.ttf";
 import "./assets/fonts/GoogleSans-SemiBold.ttf";
 import "./assets/fonts/GoogleSans-Bold.ttf";
 import { AddProjectDialog } from "./src/components/AddProjectDialog";
+import { BranchManagerDialog } from "./src/components/BranchManagerDialog";
+import { CommitActionDialog } from "./src/components/CommitActionDialog";
 import { DiffPreviewDialog } from "./src/components/DiffPreviewDialog";
 import { GitChangesPane } from "./src/components/GitChangesPane";
 import { GitHistoryPane } from "./src/components/GitHistoryPane";
@@ -28,7 +30,7 @@ function WorkspaceShell() {
   if (isAvailable) {
     Menu.setApplicationMenu([
       {
-        label: "ProjectLabs",
+        label: "GitDock",
         submenu: [
           { role: "about" },
           { type: "separator" },
@@ -101,7 +103,7 @@ function WorkspaceShell() {
           if (typeof sizes[0] === "number") {
             store.updateSidebarWidth(sizes[0]);
           }
-          if (typeof sizes[2] === "number") {
+          if (typeof sizes[2] === "number" && detailStore.changesPaneVisible()) {
             detailStore.updateChangesPaneWidth(sizes[2]);
           }
         }}
@@ -112,7 +114,7 @@ function WorkspaceShell() {
           maxSize={MAX_SIDEBAR_WIDTH}
           fixed
         >
-          <Sidebar store={store} />
+          <Sidebar store={store} detailStore={detailStore} />
         </ResizablePanel>
         <ResizablePanel minSize={340}>
           <GitHistoryPane workspaceStore={store} detailStore={detailStore} />
@@ -122,12 +124,15 @@ function WorkspaceShell() {
           minSize={MIN_CHANGES_WIDTH}
           maxSize={MAX_CHANGES_WIDTH}
           fixed
+          visible={detailStore.changesPaneVisible()}
         >
           <GitChangesPane workspaceStore={store} detailStore={detailStore} />
         </ResizablePanel>
       </ResizablePanelGroup>
       <AddProjectDialog store={store} />
       <DiffPreviewDialog detailStore={detailStore} />
+      <BranchManagerDialog detailStore={detailStore} />
+      <CommitActionDialog detailStore={detailStore} />
     </View>
   );
 }
@@ -136,7 +141,7 @@ function App() {
   return (
     <Window
       id="main"
-      title="ProjectLabs"
+      title="GitDock"
       defaultSize={{ width: 1360, height: 800 }}
       minSize={{ width: 960, height: 540 }}
       titleBar={{ style: "hidden", height: 42 }}

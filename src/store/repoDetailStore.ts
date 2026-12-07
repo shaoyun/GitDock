@@ -1,7 +1,10 @@
 import { batch, computed, effect, signal } from "nsh";
 import { buildCommitGraphLayout, type CommitGraphLayout, type CommitGraphRow } from "../services/gitGraphLayout";
 import {
+  cherryPickCommit,
   commitChanges,
+  createBranchAtCommit,
+  createTagAtCommit,
   discardFileChange,
   loadCommitDetail,
   loadCommitFileDiff,
@@ -10,6 +13,7 @@ import {
   loadGitHistory,
   pullChanges,
   pushChanges,
+  pushTagToRemote,
   stageAll,
   stageFile,
   stageFiles,
@@ -24,13 +28,17 @@ import {
   DEFAULT_CHANGES_WIDTH,
   DEFAULT_COMMIT_DETAIL_HEIGHT,
   loadChangesViewMode,
+  loadChangesVisible,
   loadChangesWidth,
   loadCommitDetailHeight,
   saveChangesViewMode,
+  saveChangesVisible,
   saveChangesWidth,
   saveCommitDetailHeight,
 } from "../services/storage";
 import type {
+  BranchDialogTarget,
+  CommitActionDialogTarget,
   GitChangesSummary,
   GitCommitDetail,
   GitCommitFileStat,
@@ -42,6 +50,7 @@ import type { WorkspaceStore } from "./workspaceStore";
 export interface ActionStatus {
   kind: "success" | "error";
   message: string;
+  recovery?: "missing-upstream";
 }
 
 export interface DiffPreviewState {
@@ -72,8 +81,14 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
   const diffPreview = signal<DiffPreviewState | null>(null);
   const changesPaneWidth = signal<number>(DEFAULT_CHANGES_WIDTH);
   const changesViewMode = signal<ChangesViewMode>("tree");
+  const changesPaneVisible = signal<boolean>(true);
   const commitDetailHeight = signal<number>(DEFAULT_COMMIT_DETAIL_HEIGHT);
   const showAllBranches = signal<boolean>(false);
+  /** 仅查看（不 checkout）的分支名；null 表示按「当前分支 / 全部分支」展示 */
+  const historyBranchRef = signal<string | null>(null);
+  const branchDialogTarget = signal<BranchDialogTarget | null>(null);
+  const commitActionDialogTarget = signal<CommitActionDialogTarget | null>(null);
+  const historyActionStatus = signal<{ kind: "success" | "error"; message: string } | null>(null);
 
   let currentRepoPath: string | null = null;
   let loadGeneration = 0;
@@ -81,13 +96,15 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
   let diffGeneration = 0;
 
   const initLayout = async (): Promise<void> => {
-    const [savedWidth, savedMode, savedDetailHeight] = await Promise.all([
+    const [savedWidth, savedMode, savedDetailHeight, savedVisible] = await Promise.all([
       loadChangesWidth(),
       loadChangesViewMode(),
       loadCommitDetailHeight(),
+      loadChangesVisible(),
     ]);
     batch(() => {
       changesPaneWidth.set(savedWidth);
+      changesPaneVisible.set(savedVisible);
       changesViewMode.set(savedMode);
       commitDetailHeight.set(savedDetailHeight);
     });
@@ -105,6 +122,11 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     void saveCommitDetailHeight(clamped);
   };
 
+  const setChangesPaneVisible = (visible: boolean): void => {
+    changesPaneVisible.set(visible);
+    void saveChangesVisible(visible);
+  };
+
   const toggleChangesViewMode = (): void => {
     const next: ChangesViewMode = changesViewMode() === "tree" ? "flat" : "tree";
     changesViewMode.set(next);
@@ -118,6 +140,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       const list = await loadGitHistory(repoPath, {
         limit: 150,
         allBranches: showAllBranches(),
+        ref: historyBranchRef() ?? undefined,
       });
       if (gen !== loadGeneration || currentRepoPath !== repoPath) return;
       commits.set(list);
@@ -235,6 +258,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       commitsError.set(null);
       commitsLoading.set(Boolean(nextPath));
       historyQuery.set("");
+      historyBranchRef.set(null);
       selectedCommitHash.set(null);
       selectedCommitDetail.set(null);
       commitDetailError.set(null);
@@ -244,6 +268,8 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       changesLoading.set(Boolean(nextPath));
       commitMessage.set("");
       actionStatus.set(null);
+      historyActionStatus.set(null);
+      commitActionDialogTarget.set(null);
       diffPreview.set(null);
     });
 
@@ -289,6 +315,16 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     );
   });
 
+  const setHistoryScope = (
+    scope: { kind: "current" } | { kind: "all" } | { kind: "branch"; name: string },
+  ): void => {
+    batch(() => {
+      showAllBranches.set(scope.kind === "all");
+      historyBranchRef.set(scope.kind === "branch" ? scope.name : null);
+    });
+    void refreshHistoryOnly();
+  };
+
   const toggleShowAllBranches = (): void => {
     showAllBranches.update((v) => !v);
     void refreshHistoryOnly();
@@ -320,9 +356,13 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       }
       return true;
     } catch (err) {
+      const message = err instanceof Error ? err.message : "操作执行失败";
+      const missingUpstream =
+        message.includes("尚未关联上游分支") || message.includes("尚未关联远程上游分支");
       actionStatus.set({
         kind: "error",
-        message: err instanceof Error ? err.message : "操作执行失败",
+        message,
+        recovery: missingUpstream ? "missing-upstream" : undefined,
       });
       return false;
     } finally {
@@ -495,6 +535,110 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     actionStatus.set(null);
   };
 
+  const openBranchDialog = (target: BranchDialogTarget): void => {
+    branchDialogTarget.set(target);
+  };
+
+  const closeBranchDialog = (): void => {
+    branchDialogTarget.set(null);
+  };
+
+  const openCommitActionDialog = (target: CommitActionDialogTarget): void => {
+    commitActionDialogTarget.set(target);
+  };
+
+  const closeCommitActionDialog = (): void => {
+    commitActionDialogTarget.set(null);
+  };
+
+  const clearHistoryActionStatus = (): void => {
+    historyActionStatus.set(null);
+  };
+
+  const handleCherryPickCommit = async (commit: GitCommitItem): Promise<boolean> => {
+    const detail = workspaceStore.selectedRepoDetail();
+    if (!detail || actionBusy()) return false;
+
+    actionBusy.set(true);
+    historyActionStatus.set(null);
+    const mainline = commit.parents.length > 1 ? 1 : undefined;
+    try {
+      const msg = await cherryPickCommit(detail.repo.path, commit.hash, { mainline });
+      historyActionStatus.set({ kind: "success", message: msg });
+      await refreshCurrentRepo();
+      void workspaceStore.refreshProject(detail.project.id);
+      return true;
+    } catch (err) {
+      historyActionStatus.set({
+        kind: "error",
+        message: err instanceof Error ? err.message : "Cherry-Pick 失败",
+      });
+      await refreshCurrentRepo();
+      return false;
+    } finally {
+      actionBusy.set(false);
+    }
+  };
+
+  const handleCreateBranchFromCommit = async (
+    target: CommitActionDialogTarget,
+    branchName: string,
+    checkout: boolean,
+  ): Promise<string> => {
+    const msg = await createBranchAtCommit(
+      target.repoPath,
+      branchName,
+      target.commit.hash,
+      checkout,
+    );
+    await notifyRepoBranchChanged(target.projectId, target.repoPath);
+    historyActionStatus.set({ kind: "success", message: msg });
+    return msg;
+  };
+
+  const handleCreateTagFromCommit = async (
+    target: CommitActionDialogTarget,
+    tagName: string,
+    message?: string,
+    options?: { pushToRemote?: boolean },
+  ): Promise<string> => {
+    const trimmed = tagName.trim();
+    const msg = await createTagAtCommit(
+      target.repoPath,
+      trimmed,
+      target.commit.hash,
+      message,
+    );
+    if (workspaceStore.selectedRepo()?.repoPath === target.repoPath) {
+      await refreshHistoryOnly();
+    }
+    if (!options?.pushToRemote) {
+      historyActionStatus.set({ kind: "success", message: msg });
+      return msg;
+    }
+    try {
+      const pushMsg = await pushTagToRemote(target.repoPath, trimmed);
+      const fullMsg = `${msg}，${pushMsg}`;
+      historyActionStatus.set({ kind: "success", message: fullMsg });
+      return fullMsg;
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : "推送标签失败";
+      const partialMsg = `${msg}，但推送到远程失败：${errMsg}`;
+      historyActionStatus.set({ kind: "error", message: partialMsg });
+      return partialMsg;
+    }
+  };
+
+  const notifyRepoBranchChanged = async (
+    projectId: string,
+    repoPath: string,
+  ): Promise<void> => {
+    await workspaceStore.refreshProject(projectId);
+    if (workspaceStore.selectedRepo()?.repoPath === repoPath) {
+      await refreshCurrentRepo();
+    }
+  };
+
   return {
     commits,
     commitsLoading,
@@ -504,6 +648,8 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     graphLayout,
     filteredGraphRows,
     showAllBranches,
+    historyBranchRef,
+    setHistoryScope,
     selectedCommitHash,
     selectedCommitDetail,
     commitDetailLoading,
@@ -516,6 +662,8 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     actionStatus,
     diffPreview,
     changesPaneWidth,
+    changesPaneVisible,
+    setChangesPaneVisible,
     changesViewMode,
     commitDetailHeight,
     initLayout,
@@ -542,6 +690,18 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     openCommitFileDiff,
     closeFileDiff,
     clearActionStatus,
+    branchDialogTarget,
+    openBranchDialog,
+    closeBranchDialog,
+    commitActionDialogTarget,
+    historyActionStatus,
+    openCommitActionDialog,
+    closeCommitActionDialog,
+    clearHistoryActionStatus,
+    cherryPickCommit: handleCherryPickCommit,
+    createBranchFromCommit: handleCreateBranchFromCommit,
+    createTagFromCommit: handleCreateTagFromCommit,
+    notifyRepoBranchChanged,
   };
 }
 

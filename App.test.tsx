@@ -6,10 +6,12 @@ import { buildCommitGraphLayout } from "./src/services/gitGraphLayout";
 import {
   cleanGitOutput,
   parseCommitFilesOutput,
+  parseGitBranchesOutput,
   parseGitLogOutput,
   parseGitNumstatZ,
   parseGitStatusPorcelainZ,
   parseRefDecorations,
+  suggestNextTagName,
 } from "./src/services/gitRepoService";
 import { parseGitHeadContent } from "./src/services/gitScanner";
 
@@ -254,7 +256,7 @@ test("空状态展示三列引导文案与添加项目入口", async () => {
 });
 
 test("按项目分组扫描本地文件夹下的 Git 仓库并验证三列布局与交互", async () => {
-  const sandboxRoot = `/tmp/projectlabs-test-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sandboxRoot = `/tmp/gitdock-test-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const projectAlpha = path.join(sandboxRoot, "WorkspaceAlpha");
   const projectBeta = path.join(sandboxRoot, "WorkspaceBeta");
   const detachedSha = "89abcdef0123456789abcdef0123456789abcdef";
@@ -283,7 +285,7 @@ test("按项目分组扫描本地文件夹下的 Git 仓库并验证三列布局
       width: 1360,
       height: 800,
       storage: {
-        "projectlabs.projects.v1": JSON.stringify(presetProjects),
+        "gitdock.projects.v1": JSON.stringify(presetProjects),
       },
     });
 
@@ -349,7 +351,7 @@ test("按项目分组扫描本地文件夹下的 Git 仓库并验证三列布局
 });
 
 test("通过添加项目弹窗手动添加本地项目文件夹并支持右键确认移除", async () => {
-  const sandboxRoot = `/tmp/projectlabs-add-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sandboxRoot = `/tmp/gitdock-add-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const projectDir = path.join(sandboxRoot, "MobileApps");
 
   try {
@@ -399,7 +401,7 @@ test("通过添加项目弹窗手动添加本地项目文件夹并支持右键�
 });
 
 test("支持打开本身就是 Git 仓库的文件夹（单仓库单层直达、多仓库含嵌套保留分组）", async () => {
-  const sandboxRoot = `/tmp/projectlabs-selfrepo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sandboxRoot = `/tmp/gitdock-selfrepo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const standaloneRepo = path.join(sandboxRoot, "solo-service");
   const monorepoWithSub = path.join(sandboxRoot, "parent-repo");
 
@@ -420,7 +422,7 @@ test("支持打开本身就是 Git 仓库的文件夹（单仓库单层直达、
       width: 1360,
       height: 800,
       storage: {
-        "projectlabs.projects.v1": JSON.stringify(presetProjects),
+        "gitdock.projects.v1": JSON.stringify(presetProjects),
       },
     });
 
@@ -460,7 +462,7 @@ test("支持打开本身就是 Git 仓库的文件夹（单仓库单层直达、
 });
 
 test("选中仓库后中列显示 Git 历史与提交详情，右列显示变更、行数统计与暂存/提交/推送", async () => {
-  const sandboxRoot = `/tmp/projectlabs-gitviews-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sandboxRoot = `/tmp/gitdock-gitviews-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const repoDir = path.join(sandboxRoot, "demo-repo");
 
   try {
@@ -477,7 +479,7 @@ test("选中仓库后中列显示 Git 历史与提交详情，右列显示变更
       width: 1360,
       height: 800,
       storage: {
-        "projectlabs.projects.v1": JSON.stringify([
+        "gitdock.projects.v1": JSON.stringify([
           { id: "p_demo", name: "demo-repo", path: repoDir, collapsed: false },
         ]),
       },
@@ -627,11 +629,13 @@ test("选中仓库后中列显示 Git 历史与提交详情，右列显示变更
     expect(initialLogCmds.length).toBeGreaterThanOrEqual(1);
     expect(initialLogCmds.every((c) => !c.includes(" --all "))).toBe(true);
 
-    await app.press("id:toggle-all-branches-btn");
+    await app.press("id:history-scope-btn");
+    await app.chooseMenuItem("全部分支");
     await app.waitFor("text:全部分支", { timeout: 3000 });
     expect(recordedCommands.some((c) => c.includes(" log ") && c.includes(" --all "))).toBe(true);
 
-    await app.press("id:toggle-all-branches-btn");
+    await app.press("id:history-scope-btn");
+    await app.chooseMenuItem("当前分支");
     await app.waitFor("text:当前分支", { timeout: 3000 });
 
     const commitRowLayout = app.layout("id:commit-item-bbbbbbb");
@@ -749,7 +753,7 @@ test("cleanGitOutput 过滤 OpenSSH 后量子警告并保留真实 Git 输出", 
 });
 
 test("无上游追踪分支执行 pull 时过滤 OpenSSH 警告并自动尝试同名远程分支或给出中文提示", async () => {
-  const sandboxRoot = `/tmp/projectlabs-pull-pq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sandboxRoot = `/tmp/gitdock-pull-pq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const repoDir = path.join(sandboxRoot, "idp-repo");
 
   const pqWarnings = [
@@ -761,12 +765,15 @@ test("无上游追踪分支执行 pull 时过滤 OpenSSH 警告并自动尝试�
   try {
     await createMockGitRepo(repoDir, "ref: refs/heads/idp-preview\n");
 
+    let upstream: string | null = null;
+    const recordedCommands: string[] = [];
+
     const app = await open("./App.tsx", {
       platform: "macos",
       width: 1360,
       height: 800,
       storage: {
-        "projectlabs.projects.v1": JSON.stringify([
+        "gitdock.projects.v1": JSON.stringify([
           { id: "p_idp", name: "idp-repo", path: repoDir, collapsed: false },
         ]),
       },
@@ -774,13 +781,41 @@ test("无上游追踪分支执行 pull 时过滤 OpenSSH 警告并自动尝试�
         process: {
           run: (_cmd: string, args?: string[]) => {
             const joined = (args ?? []).join(" ");
+            recordedCommands.push(joined);
 
             if (joined.includes(" log ")) {
               return { code: 0, signal: null, stdout: "", stderr: "" };
             }
 
             if (joined.includes(" status --porcelain=v1 ")) {
-              return { code: 0, signal: null, stdout: "## idp-preview\0", stderr: "" };
+              return {
+                code: 0,
+                signal: null,
+                stdout: upstream ? `## idp-preview...${upstream}\0` : "## idp-preview\0",
+                stderr: "",
+              };
+            }
+
+            if (joined.includes(" for-each-ref ")) {
+              return {
+                code: 0,
+                signal: null,
+                stdout: [
+                  `refs/heads/idp-preview\x1fidp-preview\x1f*\x1f${upstream ?? ""}\x1fa1b2c3d`,
+                  "refs/heads/main\x1fmain\x1f \x1forigin/main\x1fb2c3d4e",
+                  "refs/remotes/origin/main\x1forigin/main\x1f \x1f\x1fb2c3d4e",
+                ].join("\n"),
+                stderr: "",
+              };
+            }
+
+            if (joined.includes(" --set-upstream-to=origin/main ")) {
+              upstream = "origin/main";
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            if (joined.endsWith(" pull origin main")) {
+              return { code: 0, signal: null, stdout: "Already up to date.", stderr: pqWarnings };
             }
 
             if (joined.endsWith(" pull")) {
@@ -811,6 +846,9 @@ test("无上游追踪分支执行 pull 时过滤 OpenSSH 警告并自动尝试�
     await app.press("id:standalone-repo-idp-repo");
     await app.waitFor("id:pull-btn", { timeout: 5000 });
 
+    // 未关联上游前，当前分支栏展示快捷「设置上游」按钮
+    expect(app.shows("id:composer-set-upstream-btn")).toBe(true);
+
     await app.press("id:pull-btn");
     await app.waitFor("id:action-status-banner", { timeout: 5000 });
 
@@ -821,13 +859,32 @@ test("无上游追踪分支执行 pull 时过滤 OpenSSH 警告并自动尝试�
         t.includes("当前分支 idp-preview 尚未关联上游分支，且远程 origin 不存在同名分支"),
       ),
     ).toBe(true);
+    expect(app.shows("id:banner-push-upstream-btn")).toBe(true);
+    expect(app.shows("id:banner-set-upstream-btn")).toBe(true);
+
+    // 点击横幅中的「设置上游…」直接进入设置上游界面并关联 origin/main
+    await app.press("id:banner-set-upstream-btn");
+    await app.waitFor("id:branch-manager-dialog", { timeout: 5000 });
+    await app.waitFor("id:upstream-option-origin/main", { timeout: 5000 });
+    await app.press("id:upstream-option-origin/main");
+    await app.waitFor("text:已将 idp-preview 的上游设为 origin/main", { timeout: 5000 });
+    expect(
+      recordedCommands.some((c) => c.includes("branch --set-upstream-to=origin/main idp-preview")),
+    ).toBe(true);
+
+    // 在分支列表中选中远程 origin/main 并执行「拉取并合并到 idp-preview」
+    await app.press("id:branch-row-remote-origin/main");
+    await app.waitFor("id:branch-action-pull-remote", { timeout: 3000 });
+    await app.press("id:branch-action-pull-remote");
+    await app.waitFor("text:Already up to date.", { timeout: 5000 });
+    expect(recordedCommands.some((c) => c.endsWith(" pull origin main"))).toBe(true);
   } finally {
     await removeDirRecursive(sandboxRoot);
   }
 });
 
 test("提交详情与变更列表在内容溢出时边界不超出窗口且可正常滚动", async () => {
-  const sandboxRoot = `/tmp/projectlabs-scroll-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const sandboxRoot = `/tmp/gitdock-scroll-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const repoDir = path.join(sandboxRoot, "scroll-repo");
 
   const manyCommits = Array.from({ length: 30 }, (_, i) => {
@@ -850,7 +907,7 @@ test("提交详情与变更列表在内容溢出时边界不超出窗口且可�
       width: 1360,
       height: 800,
       storage: {
-        "projectlabs.projects.v1": JSON.stringify([
+        "gitdock.projects.v1": JSON.stringify([
           { id: "p_scroll", name: "scroll-repo", path: repoDir, collapsed: false },
         ]),
       },
@@ -935,6 +992,777 @@ test("提交详情与变更列表在内容溢出时边界不超出窗口且可�
     await app.scroll("id:changes-scroll", 700);
     const change25After = app.layout("id:change-row-unstaged-src/dir24/file24.ts");
     expect(change25After!.y).toBeLessThan(change25Before!.y);
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("parseGitBranchesOutput 正确解析本地分支、上游追踪与远程分支并过滤 HEAD", () => {
+  const raw = [
+    "refs/heads/main\x1fmain\x1f \x1forigin/main\x1fa1b2c3d",
+    "refs/heads/feat/ui\x1ffeat/ui\x1f*\x1forigin/feat/ui\x1fe4f5a6b",
+    "refs/remotes/origin/HEAD\x1forigin/HEAD\x1f \x1f\x1fa1b2c3d",
+    "refs/remotes/origin/main\x1forigin/main\x1f \x1f\x1fa1b2c3d",
+    "refs/remotes/upstream/release/v2\x1fupstream/release/v2\x1f \x1f\x1f9988776",
+  ].join("\n");
+
+  const parsed = parseGitBranchesOutput(raw);
+  expect(parsed.currentBranch).toBe("feat/ui");
+  expect(parsed.isDetached).toBe(false);
+  expect(parsed.local).toEqual([
+    {
+      name: "feat/ui",
+      shortName: "feat/ui",
+      kind: "local",
+      isCurrent: true,
+      upstream: "origin/feat/ui",
+      commitShortHash: "e4f5a6b",
+    },
+    {
+      name: "main",
+      shortName: "main",
+      kind: "local",
+      isCurrent: false,
+      upstream: "origin/main",
+      commitShortHash: "a1b2c3d",
+    },
+  ]);
+  expect(parsed.remote).toEqual([
+    {
+      name: "origin/main",
+      shortName: "main",
+      kind: "remote",
+      isCurrent: false,
+      upstream: null,
+      remoteName: "origin",
+      commitShortHash: "a1b2c3d",
+    },
+    {
+      name: "upstream/release/v2",
+      shortName: "release/v2",
+      kind: "remote",
+      isCurrent: false,
+      upstream: null,
+      remoteName: "upstream",
+      commitShortHash: "9988776",
+    },
+  ]);
+});
+
+test("在 repo 上右键打开分支切换面板，支持搜索、检出分支与新建分支", async () => {
+  const sandboxRoot = `/tmp/gitdock-branch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const projectDir = path.join(sandboxRoot, "Workspace");
+  const repoA = path.join(projectDir, "service-a");
+  const repoB = path.join(projectDir, "service-b");
+
+  try {
+    await createMockGitRepo(repoA, "ref: refs/heads/develop\n");
+    await createMockGitRepo(repoB, "ref: refs/heads/main\n");
+
+    let currentBranch = "develop";
+    const recordedCommands: string[] = [];
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_ws", name: "Workspace", path: projectDir, collapsed: false },
+        ]),
+      },
+      modules: {
+        process: {
+          run: (_cmd: string, args?: string[]) => {
+            const joined = (args ?? []).join(" ");
+            recordedCommands.push(joined);
+
+            if (joined.includes(" for-each-ref ")) {
+              const out = [
+                `refs/heads/develop\x1fdevelop\x1f${currentBranch === "develop" ? "*" : " "}\x1forigin/develop\x1f1111111`,
+                `refs/heads/main\x1fmain\x1f${currentBranch === "main" ? "*" : " "}\x1forigin/main\x1f2222222`,
+                "refs/remotes/origin/HEAD\x1forigin/HEAD\x1f \x1f\x1f2222222",
+                "refs/remotes/origin/main\x1forigin/main\x1f \x1f\x1f2222222",
+                "refs/remotes/origin/release/v3\x1forigin/release/v3\x1f \x1f\x1f3333333",
+              ];
+              if (currentBranch !== "develop" && currentBranch !== "main") {
+                out.push(`refs/heads/${currentBranch}\x1f${currentBranch}\x1f*\x1f\x1f4444444`);
+              }
+              return { code: 0, signal: null, stdout: out.join("\n"), stderr: "" };
+            }
+
+            if (joined.includes(" checkout -b ")) {
+              const idx = (args ?? []).indexOf("-b");
+              const nextName = (args ?? [])[idx + 1] ?? "feat/new";
+              currentBranch = nextName;
+              void fs.writeFile(path.join(repoA, ".git", "HEAD"), `ref: refs/heads/${nextName}\n`);
+              return { code: 0, signal: null, stdout: "", stderr: `Switched to a new branch '${nextName}'` };
+            }
+
+            if (joined.includes(" checkout main")) {
+              currentBranch = "main";
+              void fs.writeFile(path.join(repoA, ".git", "HEAD"), "ref: refs/heads/main\n");
+              return { code: 0, signal: null, stdout: "", stderr: "Switched to branch 'main'" };
+            }
+
+            if (joined.includes(" log ")) {
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            if (joined.includes(" status --porcelain=v1 ")) {
+              return { code: 0, signal: null, stdout: `## ${currentBranch}\0`, stderr: "" };
+            }
+
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:repo-item-service-a", { timeout: 8000 });
+    await app.press("id:repo-item-service-a");
+
+    // 1. 在二级仓库 service-a 上右键，选择「切换分支…」
+    await app.rightClick("id:repo-item-service-a");
+    await app.chooseMenuItem("切换分支…");
+    await app.waitFor("id:branch-manager-dialog", { timeout: 5000 });
+    await app.waitFor("id:branch-row-local-main", { timeout: 5000 });
+
+    const dialogTexts = app.texts();
+    expect(dialogTexts).toContain("Git 分支 · service-a");
+    expect(dialogTexts).toContain("本地分支 (2)");
+    expect(dialogTexts).toContain("远程分支 (2)");
+    expect(dialogTexts).toContain("origin/main");
+
+    // 2. 搜索过滤分支后清除
+    await app.type("id:branch-search-input", "release/v3");
+    await app.waitFor("id:branch-row-local-main", { state: "gone", timeout: 3000 });
+    expect(app.shows("id:branch-row-remote-origin/release/v3")).toBe(true);
+    await app.press("id:clear-branch-search-btn");
+    await app.waitFor("id:branch-row-local-main", { timeout: 3000 });
+
+    // 3. 选中本地 main 分支并检出，完成后弹窗自动关闭且侧栏刷新
+    await app.press("id:branch-row-local-main");
+    await app.waitFor("id:branch-action-checkout", { timeout: 3000 });
+    await app.press("id:branch-action-checkout");
+    await app.waitFor("id:branch-manager-dialog", { state: "gone", timeout: 5000 });
+    expect(recordedCommands.some((c) => c.endsWith(" checkout main"))).toBe(true);
+
+    // 4. 从历史顶栏分支按钮再次打开并新建分支
+    await app.press("id:history-branch-switcher-btn");
+    await app.waitFor("id:branch-manager-dialog", { timeout: 5000 });
+    await app.press("id:new-branch-trigger-btn");
+    await app.waitFor("id:branch-inline-input", { timeout: 3000 });
+    await app.type("id:branch-inline-input", "feat/right-click-branch");
+    await app.press("id:branch-inline-confirm-btn");
+    await app.waitFor("id:branch-manager-dialog", { state: "gone", timeout: 5000 });
+    expect(
+      recordedCommands.some((c) => c.includes(" checkout -b feat/right-click-branch")),
+    ).toBe(true);
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("提交历史条目右键菜单支持 Cherry-Pick、从此提交新建分支与新建标签", async () => {
+  const sandboxRoot = `/tmp/gitdock-history-ctx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "history-repo");
+
+  const normalHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const normalShort = "aaaaaaa";
+  const mergeHash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+  const mergeShort = "bbbbbbb";
+  const parentA = "cccccccccccccccccccccccccccccccccccccccc";
+  const parentB = "dddddddddddddddddddddddddddddddddddddddd";
+
+  let currentBranch = "main";
+  let tagDecorations: string[] = [];
+  let cherryPickShouldConflict = false;
+  let hasConflictStatus = false;
+  const recordedCommands: string[] = [];
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_hist", name: "HistoryProj", path: repoDir, collapsed: false },
+        ]),
+      },
+      modules: {
+        process: {
+          run: async (_cmd: string, args?: string[]) => {
+            const joined = (args ?? []).join(" ");
+            recordedCommands.push(joined);
+
+            if (joined.includes(" log ")) {
+              const normalRefs = ["HEAD -> main", ...tagDecorations].join(", ");
+              const logStdout = [
+                `${normalHash}\x1f${normalShort}\x1f${parentA}\x1fshaoyun\x1fsy@example.com\x1f2026-12-07T18:00:00+08:00\x1f10 minutes ago\x1f${normalRefs}\x1ffeat: 支持提交右键菜单\x1e`,
+                `${mergeHash}\x1f${mergeShort}\x1f${parentA} ${parentB}\x1fshaoyun\x1fsy@example.com\x1f2026-12-07T17:00:00+08:00\x1f1 hour ago\x1f\x1fMerge pull request #12\x1e`,
+              ].join("\n");
+              return { code: 0, signal: null, stdout: logStdout, stderr: "" };
+            }
+
+            if (joined.includes(" status --porcelain=v1 ")) {
+              const statusLines = [`## ${currentBranch}`];
+              if (hasConflictStatus) {
+                statusLines.push("UU src/conflict.ts");
+              }
+              return { code: 0, signal: null, stdout: `${statusLines.join("\0")}\0`, stderr: "" };
+            }
+
+            if (joined.includes(" cherry-pick ")) {
+              if (cherryPickShouldConflict) {
+                hasConflictStatus = true;
+                return {
+                  code: 1,
+                  signal: null,
+                  stdout: "",
+                  stderr: "CONFLICT (content): Merge conflict in src/conflict.ts",
+                };
+              }
+              return { code: 0, signal: null, stdout: "[main 1234567] cherry-picked", stderr: "" };
+            }
+
+            if (joined.includes(" checkout -b ")) {
+              const idx = (args ?? []).indexOf("-b");
+              const nextName = (args ?? [])[idx + 1] ?? "feat/from-commit";
+              currentBranch = nextName;
+              await fs.writeFile(path.join(repoDir, ".git", "HEAD"), `ref: refs/heads/${nextName}\n`);
+              return { code: 0, signal: null, stdout: "", stderr: `Switched to a new branch '${nextName}'` };
+            }
+
+            if (joined.includes(" branch ")) {
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            if (joined.includes(" tag ")) {
+              const tagFlagIdx = (args ?? []).indexOf("tag");
+              const rest = (args ?? []).slice(tagFlagIdx + 1);
+              let tagName = "";
+              for (let i = 0; i < rest.length; i += 1) {
+                const tok = rest[i];
+                if (tok === "-a") continue;
+                if (tok === "-m") {
+                  i += 1;
+                  continue;
+                }
+                tagName = tok;
+                break;
+              }
+              if (tagName) {
+                tagDecorations = [...tagDecorations, `tag: ${tagName}`];
+              }
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:standalone-repo-HistoryProj", { timeout: 8000 });
+    await app.press("id:standalone-repo-HistoryProj");
+    await app.waitFor(`id:commit-item-${normalShort}`, { timeout: 8000 });
+    await app.waitFor(`id:commit-item-${mergeShort}`, { timeout: 8000 });
+
+    // 1. 右键打开菜单，验证三个菜单项文案准确
+    await app.rightClick(`id:commit-item-${normalShort}`);
+    const menuItems = app.menu();
+    expect(menuItems?.map((m) => m.label)).toEqual([
+      "Cherry-Pick",
+      "从此提交新建分支…",
+      "新建标签…",
+    ]);
+
+    // 2. 选择 Cherry-Pick（普通提交）
+    app.onDialog(() => "Cherry-Pick");
+    await app.chooseMenuItem("Cherry-Pick");
+    await app.waitFor("id:history-action-status", { timeout: 5000 });
+    expect(app.texts()).toContain(`已完成 Cherry-Pick：${normalShort}`);
+    expect(recordedCommands.some((c) => c.endsWith(`cherry-pick ${normalHash}`))).toBe(true);
+
+    // 3. 对合并提交执行 Cherry-Pick，验证传入 -m 1
+    app.onDialog(() => "Cherry-Pick");
+    await app.rightClick(`id:commit-item-${mergeShort}`);
+    await app.chooseMenuItem("Cherry-Pick");
+    await app.waitFor(`text:已完成 Cherry-Pick：${mergeShort}`, { timeout: 5000 });
+    expect(recordedCommands.some((c) => c.endsWith(`cherry-pick -m 1 ${mergeHash}`))).toBe(true);
+
+    // 4. Cherry-Pick 发生冲突时，显示冲突提示并刷新工作区展示冲突文件
+    cherryPickShouldConflict = true;
+    app.onDialog(() => "Cherry-Pick");
+    await app.rightClick(`id:commit-item-${normalShort}`);
+    await app.chooseMenuItem("Cherry-Pick");
+    await app.waitFor("id:change-row-unstaged-src/conflict.ts", { timeout: 5000 });
+    expect(
+      app.texts().some((t) => t.includes("Cherry-Pick 发生冲突")),
+    ).toBe(true);
+
+    // 关闭顶部状态条
+    await app.press("id:close-history-action-status-btn");
+    await app.waitFor("id:history-action-status", { state: "gone", timeout: 3000 });
+
+    // 5. 从此提交新建分支（默认创建后立即切换 -> checkout -b）
+    await app.rightClick(`id:commit-item-${normalShort}`);
+    await app.chooseMenuItem("从此提交新建分支…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.type("id:commit-action-name-input", "feat/from-history");
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 5000 });
+    expect(
+      recordedCommands.some((c) => c.endsWith(`checkout -b feat/from-history ${normalHash}`)),
+    ).toBe(true);
+    await app.waitFor(`text:已从 ${normalShort} 创建并切换到分支 feat/from-history`, { timeout: 5000 });
+
+    // 6. 从此提交新建分支（取消勾选“创建后立即切换到该分支” -> git branch）
+    await app.rightClick(`id:commit-item-${mergeShort}`);
+    await app.chooseMenuItem("从此提交新建分支…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.press("id:commit-branch-checkout-toggle");
+    await app.type("id:commit-action-name-input", "feat/no-checkout");
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 5000 });
+    expect(
+      recordedCommands.some((c) => c.endsWith(`branch feat/no-checkout ${mergeHash}`)),
+    ).toBe(true);
+
+    // 7. 新建标签（轻量标签）
+    await app.rightClick(`id:commit-item-${normalShort}`);
+    await app.chooseMenuItem("新建标签…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.type("id:commit-action-name-input", "v0.2.0");
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 5000 });
+    expect(
+      recordedCommands.some((c) => c.endsWith(`tag v0.2.0 ${normalHash}`)),
+    ).toBe(true);
+    await app.waitFor("text:🏷 v0.2.0", { timeout: 5000 });
+
+    // 8. 新建标签（带说明的附注标签）
+    await app.rightClick(`id:commit-item-${normalShort}`);
+    await app.chooseMenuItem("新建标签…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.type("id:commit-action-name-input", "v0.3.0");
+    await app.type("id:commit-tag-message-input", "Release 0.3.0");
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 5000 });
+    expect(
+      recordedCommands.some((c) => c.endsWith(`tag -a v0.3.0 -m Release 0.3.0 ${normalHash}`)),
+    ).toBe(true);
+    await app.waitFor("text:🏷 v0.3.0", { timeout: 5000 });
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("提交历史列表列内容过长时严格裁切在列内不覆盖下一列", async () => {
+  const sandboxRoot = `/tmp/gitdock-overflow-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "overflow-repo");
+
+  const longCommitHash = "42d086942d086942d086942d086942d086942d08";
+  const longCommitShort = "42d0869";
+  const parentHash = "b8dee73b8dee73b8dee73b8dee73b8dee73b8dee";
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/idp-preview\n");
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 960,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_ov", name: "OverflowProj", path: repoDir, collapsed: false },
+        ]),
+      },
+      modules: {
+        process: {
+          run: (_cmd: string, args?: string[]) => {
+            const joined = (args ?? []).join(" ");
+            if (joined.includes(" log ")) {
+              const refs = [
+                "HEAD -> idp-preview",
+                "tag: v2026-12-01.sync.001",
+                "origin/main",
+                "origin/idp_sync_cycor",
+                "origin/HEAD",
+                "main",
+              ].join(", ");
+              const stdout = [
+                `${longCommitHash}\x1f${longCommitShort}\x1f${parentHash}\x1fvery-long-author-name-example\x1fauthor@example.com\x1f2026-12-01T12:00:00+08:00\x1f11 months ago\x1f${refs}\x1ffeat(gateway): 超长提交说明与多引用标签测试，确保不会越界覆盖到下一列时间作者内容\x1e`,
+                `${parentHash}\x1fb8dee73\x1f\x1fBeita\x1fbeita@example.com\x1f2026-11-30T12:00:00+08:00\x1f7 days ago\x1f\x1ffeat(gateway): base commit\x1e`,
+              ].join("\n");
+              return { code: 0, signal: null, stdout, stderr: "" };
+            }
+            if (joined.includes(" show -s ")) {
+              return {
+                code: 0,
+                signal: null,
+                stdout: "feat(gateway): 超长提交说明与多引用标签测试",
+                stderr: "",
+              };
+            }
+            if (joined.includes(" show ") && (joined.includes(" --numstat ") || joined.includes(" --name-status "))) {
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+            if (joined.includes(" status --porcelain=v1 ")) {
+              return { code: 0, signal: null, stdout: "## idp-preview\0", stderr: "" };
+            }
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:standalone-repo-OverflowProj", { timeout: 8000 });
+    await app.press("id:standalone-repo-OverflowProj");
+    await app.waitFor(`id:commit-item-${longCommitShort}`, { timeout: 8000 });
+    await app.waitFor(`id:commit-refs-more-${longCommitShort}`, { timeout: 5000 });
+
+    expect(app.texts()).toContain("+3");
+
+    const historyPane = app.layout("id:git-history-pane");
+    const subjectCell = app.layout(`id:commit-subject-cell-${longCommitShort}`);
+    const dateCell = app.layout(`id:commit-date-${longCommitShort}`);
+    const authorCell = app.layout(`id:commit-author-${longCommitShort}`);
+    const hashCell = app.layout(`id:commit-hash-${longCommitShort}`);
+
+    expect(historyPane).not.toBeNull();
+    expect(subjectCell).not.toBeNull();
+    expect(dateCell).not.toBeNull();
+    expect(authorCell).not.toBeNull();
+    expect(hashCell).not.toBeNull();
+
+    // 各列严格不重叠、不越界，且右三列单行不折行
+    expect(subjectCell!.x + subjectCell!.width).toBeLessThanOrEqual(dateCell!.x);
+    expect(dateCell!.x + dateCell!.width).toBeLessThanOrEqual(authorCell!.x);
+    expect(authorCell!.x + authorCell!.width).toBeLessThanOrEqual(hashCell!.x);
+    expect(hashCell!.x + hashCell!.width).toBeLessThanOrEqual(
+      historyPane!.x + historyPane!.width,
+    );
+    expect(dateCell!.height).toBeLessThanOrEqual(20);
+    expect(authorCell!.height).toBeLessThanOrEqual(20);
+    expect(hashCell!.height).toBeLessThanOrEqual(20);
+
+    // 点击该提交后，详情面板展示完整引用（含被行内折叠的 origin/idp_sync_cycor）
+    await app.press(`id:commit-item-${longCommitShort}`);
+    await app.waitFor("id:commit-detail-refs", { timeout: 5000 });
+    expect(app.texts()).toContain("origin/idp_sync_cycor");
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("suggestNextTagName 正确根据日期与序列号规则生成推荐标签", () => {
+  const today = new Date(2026, 11, 7); // 2026-12-07
+
+  // 1. 同时含日期与序列号：日期变化重置为 001（保持原位数），同日递增
+  expect(suggestNextTagName("v2026-12-01.sync.001", today)).toBe("v2026-12-07.sync.001");
+  expect(suggestNextTagName("v2026-11-25.kong.006", today)).toBe("v2026-12-07.kong.001");
+  expect(suggestNextTagName("v20261201-release-05", today)).toBe("v20261207-release-01");
+  expect(suggestNextTagName("v2026-12-07.sync.001", today)).toBe("v2026-12-07.sync.002");
+  expect(suggestNextTagName("v2026-12-07.sync.009", today)).toBe("v2026-12-07.sync.010");
+  expect(suggestNextTagName("v2026-12-07.sync.999", today)).toBe("v2026-12-07.sync.1000");
+  expect(suggestNextTagName("v2026-12-07-1", today)).toBe("v2026-12-07-2");
+
+  // 2. 仅含日期（无尾部序号）：跨天更新日期，同日不重复推荐
+  expect(suggestNextTagName("v2026-12-01.sync", today)).toBe("v2026-12-07.sync");
+  expect(suggestNextTagName("release-2026-12-01", today)).toBe("release-2026-12-07");
+  expect(suggestNextTagName("v2026.12.01", today)).toBe("v2026.12.07");
+  expect(suggestNextTagName("deploy_2026_12_01", today)).toBe("deploy_2026_12_07");
+  expect(suggestNextTagName("release-2026-12-07", today)).toBeNull();
+
+  // 3. 仅含尾部序号（无日期）：序号 +1
+  expect(suggestNextTagName("sync.001", today)).toBe("sync.002");
+  expect(suggestNextTagName("kong-09", today)).toBe("kong-10");
+  expect(suggestNextTagName("deploy_003", today)).toBe("deploy_004");
+
+  // 4. 不符合日期与序号规则（如 SemVer 或纯文本）：不推荐
+  expect(suggestNextTagName("v1.0.0", today)).toBeNull();
+  expect(suggestNextTagName("1.2.3", today)).toBeNull();
+  expect(suggestNextTagName("release-alpha", today)).toBeNull();
+  expect(suggestNextTagName("", today)).toBeNull();
+});
+
+test("新建标签弹窗支持基于最近标签自动推荐名称及推送标签到远程", async () => {
+  const sandboxRoot = `/tmp/gitdock-tag-suggest-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "tag-repo");
+
+  const commitA = "1111111111111111111111111111111111111111";
+  const shortA = "1111111";
+  const commitB = "2222222222222222222222222222222222222222";
+  const shortB = "2222222";
+  const commitC = "3333333333333333333333333333333333333333";
+  const shortC = "3333333";
+
+  const now = new Date();
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const expectedSuggestedTag = `v${todayStr}.sync.001`;
+
+  const recordedCommands: string[] = [];
+  let createdTagsOnA: string[] = [];
+  let pushShouldFail = false;
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_tag", name: "TagProj", path: repoDir, collapsed: false },
+        ]),
+      },
+      modules: {
+        process: {
+          run: (_cmd: string, args?: string[]) => {
+            const joined = (args ?? []).join(" ");
+            recordedCommands.push(joined);
+
+            if (joined.includes(" log ")) {
+              const aRefs = ["HEAD -> main", ...createdTagsOnA.map((t) => `tag: ${t}`)].join(", ");
+              const logStdout = [
+                `${commitA}\x1f${shortA}\x1f${commitB}\x1fshaoyun\x1fsy@example.com\x1f2026-12-07T18:00:00+08:00\x1f10 minutes ago\x1f${aRefs}\x1ffeat: date+seq commit\x1e`,
+                `${commitB}\x1f${shortB}\x1f${commitC}\x1fshaoyun\x1fsy@example.com\x1f2026-12-07T17:00:00+08:00\x1f1 hour ago\x1f\x1ffeat: semver commit\x1e`,
+                `${commitC}\x1f${shortC}\x1f\x1fshaoyun\x1fsy@example.com\x1f2026-12-07T16:00:00+08:00\x1f2 hours ago\x1f\x1fchore: no tag commit\x1e`,
+              ].join("\n");
+              return { code: 0, signal: null, stdout: logStdout, stderr: "" };
+            }
+
+            if (joined.includes(" status --porcelain=v1 ")) {
+              return { code: 0, signal: null, stdout: "## main\0", stderr: "" };
+            }
+
+            if (joined.includes(" describe --tags --abbrev=0 ")) {
+              const targetHash = (args ?? []).at(-1);
+              if (targetHash === commitA) {
+                return { code: 0, signal: null, stdout: "v2026-12-01.sync.001\n", stderr: "" };
+              }
+              if (targetHash === commitB) {
+                return { code: 0, signal: null, stdout: "v1.0.0\n", stderr: "" };
+              }
+              return { code: 128, signal: null, stdout: "", stderr: "fatal: No names found" };
+            }
+
+            if (joined.includes(" tag --points-at ")) {
+              if (joined.includes("v2026-12-01.sync.001")) {
+                return { code: 0, signal: null, stdout: "v2026-12-01.sync.001\n", stderr: "" };
+              }
+              if (joined.includes("v1.0.0")) {
+                return { code: 0, signal: null, stdout: "v1.0.0\n", stderr: "" };
+              }
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            if ((args ?? []).includes("remote") && !(args ?? []).includes("push")) {
+              return { code: 0, signal: null, stdout: "origin\n", stderr: "" };
+            }
+
+            if (joined.includes(" push ")) {
+              if (pushShouldFail) {
+                return { code: 1, signal: null, stdout: "", stderr: "remote rejected tag push" };
+              }
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            if (joined.includes(" tag ")) {
+              const idx = (args ?? []).indexOf("tag");
+              const tagName = (args ?? [])[idx + 1];
+              const hash = (args ?? [])[idx + 2];
+              if (hash === commitA && tagName) {
+                createdTagsOnA = [...createdTagsOnA, tagName];
+              }
+              return { code: 0, signal: null, stdout: "", stderr: "" };
+            }
+
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:standalone-repo-TagProj", { timeout: 8000 });
+    await app.press("id:standalone-repo-TagProj");
+    await app.waitFor(`id:commit-item-${shortA}`, { timeout: 8000 });
+
+    // 场景 A：commitA 最近标签为 v2026-12-01.sync.001 -> 自动预填推荐名并支持勾选推送
+    await app.rightClick(`id:commit-item-${shortA}`);
+    await app.chooseMenuItem("新建标签…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.waitFor("id:commit-last-tag-hint", { timeout: 5000 });
+    expect(app.texts()).toContain("最近标签：");
+    expect(app.texts()).toContain("v2026-12-01.sync.001");
+
+    // 勾选“创建后推送标签到远程”后按钮变为“创建并推送”，不输入直接点提交即可使用推荐 Tag
+    await app.press("id:commit-tag-push-toggle");
+    expect(app.texts()).toContain("创建并推送");
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 5000 });
+
+    expect(
+      recordedCommands.some((c) => c.endsWith(`tag ${expectedSuggestedTag} ${commitA}`)),
+    ).toBe(true);
+    expect(
+      recordedCommands.some((c) => c.endsWith(`push origin refs/tags/${expectedSuggestedTag}`)),
+    ).toBe(true);
+    await app.waitFor(`text:已在 ${shortA} 创建标签 ${expectedSuggestedTag}，已推送到 origin`, {
+      timeout: 5000,
+    });
+
+    // 场景 B：commitB 最近标签为 v1.0.0（不匹配日期与序号规则）-> 显示最近标签但不预填，且推送失败给出提示
+    await app.rightClick(`id:commit-item-${shortB}`);
+    await app.chooseMenuItem("新建标签…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.waitFor("id:commit-last-tag-hint", { timeout: 5000 });
+    expect(app.texts()).toContain("v1.0.0");
+
+    // 未预填时直接点创建会拦截并提示输入标签名
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-error", { timeout: 3000 });
+    expect(app.texts()).toContain("请输入标签名称");
+
+    // 手动输入标签并勾选推送，模拟远程推送失败：本地创建成功并关闭弹窗，历史横幅展示推送失败
+    pushShouldFail = true;
+    await app.type("id:commit-action-name-input", "release.001");
+    await app.press("id:commit-tag-push-toggle");
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 5000 });
+    await app.waitFor("id:history-action-status", { timeout: 5000 });
+    expect(
+      app.texts().some((t) => t.includes(`已在 ${shortB} 创建标签 release.001，但推送到远程失败`)),
+    ).toBe(true);
+
+    // 场景 C：commitC 无历史标签 -> 不显示最近标签提示
+    await app.rightClick(`id:commit-item-${shortC}`);
+    await app.chooseMenuItem("新建标签…");
+    await app.waitFor("id:commit-action-dialog", { timeout: 5000 });
+    await app.press("id:commit-action-confirm-btn");
+    await app.waitFor("id:commit-action-error", { timeout: 3000 });
+    expect(app.shows("id:commit-last-tag-hint")).toBe(false);
+    await app.press("id:commit-action-cancel-btn");
+    await app.waitFor("id:commit-action-dialog", { state: "gone", timeout: 3000 });
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("变更与提交栏可通过关闭按钮收起，并从历史顶部按钮重新打开", async () => {
+  const sandboxRoot = `/tmp/gitdock-toggle-pane-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "toggle-repo");
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_toggle", name: "toggle-repo", path: repoDir, collapsed: false },
+        ]),
+      },
+    });
+
+    await app.waitFor("id:standalone-repo-toggle-repo", { timeout: 8000 });
+    await app.press("id:standalone-repo-toggle-repo");
+    await app.waitFor("id:git-changes-pane", { timeout: 5000 });
+    expect(app.shows("id:open-changes-pane-btn")).toBe(false);
+    expect(app.shows("id:close-changes-pane-btn")).toBe(true);
+
+    await app.press("id:close-changes-pane-btn");
+    await app.waitFor("id:open-changes-pane-btn", { timeout: 3000 });
+    expect(app.shows("id:git-changes-pane")).toBe(false);
+
+    await app.press("id:open-changes-pane-btn");
+    await app.waitFor("id:git-changes-pane", { timeout: 3000 });
+    expect(app.shows("id:open-changes-pane-btn")).toBe(false);
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("历史顶部下拉可选择分支仅查看其提交记录且不 checkout", async () => {
+  const sandboxRoot = `/tmp/gitdock-scope-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "scope-repo");
+  const recordedCommands: string[] = [];
+  const mainHash = "1".repeat(40);
+  const featHash = "2".repeat(40);
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_scope", name: "scope-repo", path: repoDir, collapsed: false },
+        ]),
+      },
+      modules: {
+        process: {
+          run: (_cmd: string, args?: string[]) => {
+            const joined = (args ?? []).join(" ");
+            recordedCommands.push(joined);
+
+            if (joined.includes(" for-each-ref ")) {
+              const out = [
+                "refs/heads/main\x1fmain\x1f*\x1f\x1f1111111",
+                "refs/heads/feat/x\x1ffeat/x\x1f \x1f\x1f2222222",
+                "refs/remotes/origin/release\x1forigin/release\x1f \x1f\x1f3333333",
+              ];
+              return { code: 0, signal: null, stdout: out.join("\n"), stderr: "" };
+            }
+            if (joined.includes(" log ")) {
+              const onFeat = joined.includes(" feat/x --");
+              const hash = onFeat ? featHash : mainHash;
+              const subject = onFeat ? "feat: 在 feat/x 上的提交" : "chore: main 上的提交";
+              return {
+                code: 0,
+                signal: null,
+                stdout: `${hash}\x1f${hash.slice(0, 7)}\x1f\x1fshaoyun\x1fa@b.c\x1f2026-12-07T10:00:00+08:00\x1f1 hour ago\x1f\x1f${subject}\x1e`,
+                stderr: "",
+              };
+            }
+            if (joined.includes(" status --porcelain=v1 ")) {
+              return { code: 0, signal: null, stdout: "## main\0", stderr: "" };
+            }
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:standalone-repo-scope-repo", { timeout: 8000 });
+    await app.press("id:standalone-repo-scope-repo");
+    await app.waitFor("text:chore: main 上的提交", { timeout: 5000 });
+
+    await app.press("id:history-scope-btn");
+    const labels = (app.menu() ?? []).map((m) => m.label);
+    expect(labels).toContain("当前分支");
+    expect(labels).toContain("全部分支");
+    expect(labels).toContain("feat/x");
+    expect(labels).toContain("远程分支 > origin/release");
+
+    await app.chooseMenuItem("feat/x");
+    await app.waitFor("text:feat: 在 feat/x 上的提交", { timeout: 5000 });
+    expect(recordedCommands.some((c) => c.includes(" log ") && c.includes(" feat/x --"))).toBe(true);
+    expect(recordedCommands.some((c) => c.includes(" checkout "))).toBe(false);
+
+    await app.press("id:history-scope-btn");
+    await app.chooseMenuItem("当前分支");
+    await app.waitFor("text:chore: main 上的提交", { timeout: 5000 });
   } finally {
     await removeDirRecursive(sandboxRoot);
   }

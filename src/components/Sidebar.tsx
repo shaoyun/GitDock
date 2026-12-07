@@ -2,12 +2,14 @@ import { Text, View, Scroll } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { currentWindow, Menu } from "nsh/desktop";
 import { revealInFinder } from "../services/macosBridge";
+import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { FilteredProjectGroup, WorkspaceStore } from "../store/workspaceStore";
 import type { RepoInfo } from "../types";
 import { FolderClosedIcon, FolderOpenIcon, GitBranchIcon } from "./Icons";
 
 export interface SidebarProps {
   store: WorkspaceStore;
+  detailStore: RepoDetailStore;
 }
 
 function fileUriToPath(uri: string): string | null {
@@ -25,6 +27,7 @@ function RepoRow(props: {
   isRootRepo?: () => boolean;
   repo: () => RepoInfo;
   store: WorkspaceStore;
+  detailStore: RepoDetailStore;
 }) {
   const isSelected = () => {
     const sel = props.store.selectedRepo();
@@ -40,6 +43,17 @@ function RepoRow(props: {
         const currentRepo = props.repo();
         Menu.popup(
           [
+            {
+              label: "切换分支…",
+              onSelect: () => {
+                props.detailStore.openBranchDialog({
+                  projectId: props.projectId,
+                  repoPath: currentRepo.path,
+                  repoName: currentRepo.name,
+                });
+              },
+            },
+            { type: "separator" },
             {
               label: "在访达中显示",
               onSelect: () => {
@@ -113,6 +127,7 @@ function RepoRow(props: {
 function ProjectGroup(props: {
   group: () => FilteredProjectGroup;
   store: WorkspaceStore;
+  detailStore: RepoDetailStore;
 }) {
   const confirmRemoveProject = async (projectId: string, projectName: string) => {
     const { action } = await AlertDialog.show({
@@ -130,8 +145,24 @@ function ProjectGroup(props: {
 
   const openProjectContextMenu = (pagePosition: { x: number; y: number }, isStandalone: boolean) => {
     const proj = props.group().project;
+    const standaloneRepo = props.group().repos[0];
     Menu.popup(
       [
+        ...(isStandalone && standaloneRepo
+          ? [
+              {
+                label: "切换分支…",
+                onSelect: () => {
+                  props.detailStore.openBranchDialog({
+                    projectId: proj.id,
+                    repoPath: standaloneRepo.path,
+                    repoName: proj.name,
+                  });
+                },
+              },
+              { type: "separator" as const },
+            ]
+          : []),
         {
           label: isStandalone ? "刷新分支状态" : "刷新仓库列表",
           onSelect: () => {
@@ -259,6 +290,7 @@ function ProjectGroup(props: {
                                   isRootRepo={() => repo().path === props.group().project.path}
                                   repo={repo}
                                   store={props.store}
+                                  detailStore={props.detailStore}
                                 />
                               )}
                             </Each>
@@ -500,7 +532,13 @@ export function Sidebar(props: SidebarProps) {
               of={props.store.filteredProjects()}
               key={(item) => item.project.id}
             >
-              {(group) => <ProjectGroup group={group} store={props.store} />}
+              {(group) => (
+                <ProjectGroup
+                  group={group}
+                  store={props.store}
+                  detailStore={props.detailStore}
+                />
+              )}
             </Each>
           </If>
         </Scroll>

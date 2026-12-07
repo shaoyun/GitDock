@@ -2,6 +2,8 @@ import fs from "fs/promises";
 import path from "path";
 import process from "process";
 import type {
+  GitBranchesResult,
+  GitBranchItem,
   GitChangesSummary,
   GitCommitDetail,
   GitCommitFileStat,
@@ -463,6 +465,8 @@ export function parseGitStatusPorcelainZ(stdout: string): ParsedGitStatus {
 export interface LoadGitHistoryOptions {
   limit?: number;
   allBranches?: boolean;
+  /** 仅查看指定分支（或任意 ref）的历史，不会 checkout；指定后忽略 allBranches */
+  ref?: string;
 }
 
 /**
@@ -476,13 +480,20 @@ export async function loadGitHistory(
     typeof optionsOrLimit === "number" ? optionsOrLimit : (optionsOrLimit.limit ?? 150);
   const allBranches =
     typeof optionsOrLimit === "number" ? true : (optionsOrLimit.allBranches ?? true);
+  const viewRef =
+    typeof optionsOrLimit === "number" ? undefined : optionsOrLimit.ref?.trim() || undefined;
 
   const format = "%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%ar%x1f%D%x1f%s%x1e";
   const args = ["log"];
-  if (allBranches) {
+  if (viewRef) {
+    args.push("--topo-order");
+  } else if (allBranches) {
     args.push("--all", "--topo-order");
   }
   args.push("-n", String(limit), "--date=iso-strict", "--decorate=short", `--format=${format}`);
+  if (viewRef) {
+    args.push(viewRef, "--");
+  }
 
   const res = await execGit(repoPath, args);
 
@@ -894,4 +905,553 @@ export async function pullChanges(
   }
 
   throw new Error(errText || "拉取失败");
+}
+
+/**
+ * 解析 git for-each-ref 输出的本地与远程分支列表。
+ */
+export function parseGitBranchesOutput(stdout: string): GitBranchesResult {
+  const local: GitBranchItem[] = [];
+  const remote: GitBranchItem[] = [];
+  let currentBranch = "";
+
+  const lines = stdout.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/\r$/, "");
+    if (!line.trim()) continue;
+    const [refName = "", shortRef = "", headFlag = "", upstreamRaw = "", shortHash = ""] =
+      line.split("\x1f");
+    if (!refName) continue;
+
+    if (refName.startsWith("refs/heads/")) {
+      const name = shortRef || refName.slice("refs/heads/".length);
+      const isCurrent = headFlag.trim() === "*";
+      if (isCurrent) {
+        currentBranch = name;
+      }
+      local.push({
+        name,
+        shortName: name,
+        kind: "local",
+        isCurrent,
+        upstream: upstreamRaw.trim() || null,
+        commitShortHash: shortHash.trim() || undefined,
+      });
+    } else if (refName.startsWith("refs/remotes/")) {
+      const name = shortRef || refName.slice("refs/remotes/".length);
+      if (!name || name.endsWith("/HEAD")) continue;
+      const slashIdx = name.indexOf("/");
+      if (slashIdx <= 0 || slashIdx === name.length - 1) continue;
+      const remoteName = name.slice(0, slashIdx);
+      const shortName = name.slice(slashIdx + 1);
+      if (shortName === "HEAD") continue;
+
+      remote.push({
+        name,
+        shortName,
+        kind: "remote",
+        isCurrent: false,
+        upstream: null,
+        remoteName,
+        commitShortHash: shortHash.trim() || undefined,
+      });
+    }
+  }
+
+  local.sort((a, b) => {
+    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+    return 0;
+  });
+
+  return {
+    currentBranch: currentBranch || "HEAD",
+    isDetached: !currentBranch,
+    local,
+    remote,
+  };
+}
+
+/**
+ * 查询仓库所有本地与远程分支列表。
+ */
+export async function loadGitBranches(repoPath: string): Promise<GitBranchesResult> {
+  const res = await execGit(repoPath, [
+    "for-each-ref",
+    "--sort=-committerdate",
+    "--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(objectname:short)",
+    "refs/heads",
+    "refs/remotes",
+  ]);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || "获取分支列表失败");
+  }
+
+  const parsed = parseGitBranchesOutput(res.stdout);
+  if (parsed.local.length === 0) {
+    const sym = await execGit(repoPath, ["symbolic-ref", "--short", "HEAD"]);
+    if (sym.code === 0 && sym.stdout.trim()) {
+      return {
+        currentBranch: sym.stdout.trim(),
+        isDetached: false,
+        local: [],
+        remote: parsed.remote,
+      };
+    }
+  }
+  return parsed;
+}
+
+export async function fetchRepoRemotes(repoPath: string): Promise<string> {
+  const res = await execGit(repoPath, ["fetch", "--prune"], 60_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || "拉取远程分支失败");
+  }
+  return cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || "已同步远程分支";
+}
+
+export async function checkoutLocalBranch(
+  repoPath: string,
+  branchName: string,
+): Promise<string> {
+  const res = await execGit(repoPath, ["checkout", branchName], 30_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || `切换分支 ${branchName} 失败`);
+  }
+  return `已切换到 ${branchName}`;
+}
+
+export async function checkoutRemoteBranch(
+  repoPath: string,
+  remoteBranch: GitBranchItem,
+  existingLocalNames: string[],
+): Promise<string> {
+  const args = existingLocalNames.includes(remoteBranch.shortName)
+    ? ["checkout", remoteBranch.shortName]
+    : ["checkout", "--track", remoteBranch.name];
+  const res = await execGit(repoPath, args, 30_000);
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `检出远程分支 ${remoteBranch.name} 失败`,
+    );
+  }
+  return `已切换到 ${remoteBranch.shortName}`;
+}
+
+export async function createAndCheckoutBranch(
+  repoPath: string,
+  newBranchName: string,
+  startPoint?: string,
+): Promise<string> {
+  const trimmed = newBranchName.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error("请输入合法的新分支名称（不能包含空格）");
+  }
+  const args = startPoint ? ["checkout", "-b", trimmed, startPoint] : ["checkout", "-b", trimmed];
+  const res = await execGit(repoPath, args, 30_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || `创建分支 ${trimmed} 失败`);
+  }
+  return `已创建并切换到 ${trimmed}`;
+}
+
+export async function mergeBranchIntoCurrent(
+  repoPath: string,
+  sourceBranch: string,
+): Promise<string> {
+  const res = await execGit(repoPath, ["merge", sourceBranch], 60_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || `合并 ${sourceBranch} 失败`);
+  }
+  return cleanGitOutput(res.stdout) || `已将 ${sourceBranch} 合并到当前分支`;
+}
+
+export async function rebaseCurrentOntoBranch(
+  repoPath: string,
+  targetBranch: string,
+): Promise<string> {
+  const res = await execGit(repoPath, ["rebase", targetBranch], 60_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || `变基到 ${targetBranch} 失败`);
+  }
+  return cleanGitOutput(res.stdout) || `已将当前分支变基到 ${targetBranch}`;
+}
+
+export async function renameLocalBranch(
+  repoPath: string,
+  oldName: string,
+  newName: string,
+): Promise<string> {
+  const trimmed = newName.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error("请输入合法的分支名称（不能包含空格）");
+  }
+  const res = await execGit(repoPath, ["branch", "-m", oldName, trimmed], 15_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || `重命名分支 ${oldName} 失败`);
+  }
+  return `已将 ${oldName} 重命名为 ${trimmed}`;
+}
+
+export async function deleteLocalBranch(
+  repoPath: string,
+  branchName: string,
+  force = false,
+): Promise<string> {
+  const flag = force ? "-D" : "-d";
+  const res = await execGit(repoPath, ["branch", flag, branchName], 15_000);
+  if (res.code !== 0) {
+    throw new Error(cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout) || `删除分支 ${branchName} 失败`);
+  }
+  return `已删除本地分支 ${branchName}`;
+}
+
+export async function deleteRemoteBranch(
+  repoPath: string,
+  remoteName: string,
+  shortBranchName: string,
+): Promise<string> {
+  const res = await execGit(repoPath, ["push", remoteName, "--delete", shortBranchName], 60_000);
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `删除远程分支 ${remoteName}/${shortBranchName} 失败`,
+    );
+  }
+  return `已删除远程分支 ${remoteName}/${shortBranchName}`;
+}
+
+export async function setBranchUpstream(
+  repoPath: string,
+  localBranch: string,
+  upstreamRef: string,
+): Promise<string> {
+  const res = await execGit(
+    repoPath,
+    ["branch", `--set-upstream-to=${upstreamRef}`, localBranch],
+    15_000,
+  );
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `设置 ${localBranch} 上游为 ${upstreamRef} 失败`,
+    );
+  }
+  return `已将 ${localBranch} 的上游设为 ${upstreamRef}`;
+}
+
+export async function unsetBranchUpstream(
+  repoPath: string,
+  localBranch: string,
+): Promise<string> {
+  const res = await execGit(repoPath, ["branch", "--unset-upstream", localBranch], 15_000);
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `取消 ${localBranch} 上游关联失败`,
+    );
+  }
+  return `已取消 ${localBranch} 的上游关联`;
+}
+
+export async function pullFromRemoteBranch(
+  repoPath: string,
+  remoteName: string,
+  shortBranchName: string,
+): Promise<string> {
+  const res = await execGit(repoPath, ["pull", remoteName, shortBranchName], 60_000);
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `从 ${remoteName}/${shortBranchName} 拉取失败`,
+    );
+  }
+  return (
+    cleanGitOutput(res.stdout) ||
+    cleanGitOutput(res.stderr) ||
+    `已从 ${remoteName}/${shortBranchName} 拉取并合并`
+  );
+}
+
+export async function cherryPickCommit(
+  repoPath: string,
+  commitHash: string,
+  options?: { mainline?: number },
+): Promise<string> {
+  const mainline = options?.mainline;
+  const args =
+    typeof mainline === "number" && Number.isInteger(mainline) && mainline > 0
+      ? ["cherry-pick", "-m", String(mainline), commitHash]
+      : ["cherry-pick", commitHash];
+  const res = await execGit(repoPath, args, 60_000);
+  if (res.code !== 0) {
+    const errText = cleanGitOutput(res.stderr) || cleanGitOutput(res.stdout);
+    if (errText.toLowerCase().includes("conflict")) {
+      throw new Error(`Cherry-Pick 发生冲突，请在右侧变更处理冲突或中止：${errText}`);
+    }
+    throw new Error(errText || "Cherry-Pick 失败");
+  }
+  return `已完成 Cherry-Pick：${commitHash.slice(0, 7)}`;
+}
+
+export async function createBranchAtCommit(
+  repoPath: string,
+  newBranchName: string,
+  commitHash: string,
+  checkout = true,
+): Promise<string> {
+  const trimmed = newBranchName.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error("请输入合法的新分支名称（不能包含空格）");
+  }
+  if (checkout) {
+    await createAndCheckoutBranch(repoPath, trimmed, commitHash);
+    return `已从 ${commitHash.slice(0, 7)} 创建并切换到分支 ${trimmed}`;
+  }
+  const res = await execGit(repoPath, ["branch", trimmed, commitHash], 30_000);
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `创建分支 ${trimmed} 失败`,
+    );
+  }
+  return `已从 ${commitHash.slice(0, 7)} 创建分支 ${trimmed}`;
+}
+
+export async function createTagAtCommit(
+  repoPath: string,
+  tagName: string,
+  commitHash: string,
+  message?: string,
+): Promise<string> {
+  const trimmed = tagName.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    throw new Error("请输入合法的标签名称（不能包含空格）");
+  }
+  const note = message?.trim() ?? "";
+  const args = note
+    ? ["tag", "-a", trimmed, "-m", note, commitHash]
+    : ["tag", trimmed, commitHash];
+  const res = await execGit(repoPath, args, 30_000);
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `创建标签 ${trimmed} 失败`,
+    );
+  }
+  return `已在 ${commitHash.slice(0, 7)} 创建标签 ${trimmed}`;
+}
+
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (year < 1970 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const dt = new Date(year, month - 1, day);
+  return (
+    dt.getFullYear() === year &&
+    dt.getMonth() === month - 1 &&
+    dt.getDate() === day
+  );
+}
+
+interface MatchedDateSegment {
+  start: number;
+  end: number;
+  year: string;
+  month: string;
+  day: string;
+  sep: string;
+}
+
+function findDateSegment(tagName: string): MatchedDateSegment | null {
+  const delimitedRegex = /((?:19|20)\d{2})([-._/])(\d{2})\2(\d{2})/g;
+  for (const m of tagName.matchAll(delimitedRegex)) {
+    const start = m.index ?? -1;
+    if (start < 0) continue;
+    const end = start + m[0].length;
+    const prevOk = start === 0 || !/\d/.test(tagName[start - 1]);
+    const nextOk = end === tagName.length || !/\d/.test(tagName[end]);
+    if (!prevOk || !nextOk) continue;
+
+    const year = Number.parseInt(m[1], 10);
+    const month = Number.parseInt(m[3], 10);
+    const day = Number.parseInt(m[4], 10);
+    if (!isValidCalendarDate(year, month, day)) continue;
+
+    return {
+      start,
+      end,
+      year: m[1],
+      month: m[3],
+      day: m[4],
+      sep: m[2],
+    };
+  }
+
+  const compactRegex = /((?:19|20)\d{2})(\d{2})(\d{2})/g;
+  for (const m of tagName.matchAll(compactRegex)) {
+    const start = m.index ?? -1;
+    if (start < 0) continue;
+    const end = start + m[0].length;
+    const prevOk = start === 0 || !/\d/.test(tagName[start - 1]);
+    const nextOk = end === tagName.length || !/\d/.test(tagName[end]);
+    if (!prevOk || !nextOk) continue;
+
+    const year = Number.parseInt(m[1], 10);
+    const month = Number.parseInt(m[2], 10);
+    const day = Number.parseInt(m[3], 10);
+    if (!isValidCalendarDate(year, month, day)) continue;
+
+    return {
+      start,
+      end,
+      year: m[1],
+      month: m[2],
+      day: m[3],
+      sep: "",
+    };
+  }
+
+  return null;
+}
+
+/**
+ * 根据最近一次 Tag 名称按「日期替换为当天 + 尾部序列号递增/跨天归 001」规则生成推荐 Tag 名。
+ * 未匹配到日期或尾部序号规则（或仅匹配当天日期无序号）时返回 null。
+ */
+export function suggestNextTagName(
+  lastTag: string,
+  now: Date = new Date(),
+): string | null {
+  const trimmed = lastTag.trim();
+  if (!trimmed) return null;
+
+  const dateMatch = findDateSegment(trimmed);
+  const todayY = String(now.getFullYear());
+  const todayM = String(now.getMonth() + 1).padStart(2, "0");
+  const todayD = String(now.getDate()).padStart(2, "0");
+
+  const dateChanged = dateMatch
+    ? dateMatch.year !== todayY ||
+      dateMatch.month !== todayM ||
+      dateMatch.day !== todayD
+    : false;
+
+  const todayFormatted = dateMatch
+    ? `${todayY}${dateMatch.sep}${todayM}${dateMatch.sep}${todayD}`
+    : "";
+
+  let nextTag: string;
+  if (dateMatch) {
+    const prefix = trimmed.slice(0, dateMatch.start);
+    const tail = trimmed.slice(dateMatch.end);
+    const seqMatch = /([._-])(\d{1,6})$/.exec(tail);
+    if (seqMatch) {
+      const sep = seqMatch[1];
+      const digits = seqMatch[2];
+      const nextNum = dateChanged ? 1 : Number.parseInt(digits, 10) + 1;
+      const nextSeq = String(nextNum).padStart(digits.length, "0");
+      const updatedTail = `${tail.slice(0, seqMatch.index)}${sep}${nextSeq}`;
+      nextTag = `${prefix}${todayFormatted}${updatedTail}`;
+    } else {
+      nextTag = `${prefix}${todayFormatted}${tail}`;
+    }
+  } else {
+    if (/^v?\d+(?:\.\d+)+$/i.test(trimmed)) {
+      return null;
+    }
+    const seqMatch = /([._-])(\d{2,6})$/.exec(trimmed);
+    if (!seqMatch || seqMatch.index <= 0) {
+      return null;
+    }
+    const sep = seqMatch[1];
+    const digits = seqMatch[2];
+    const nextNum = Number.parseInt(digits, 10) + 1;
+    const nextSeq = String(nextNum).padStart(digits.length, "0");
+    nextTag = `${trimmed.slice(0, seqMatch.index)}${sep}${nextSeq}`;
+  }
+
+  return nextTag === trimmed ? null : nextTag;
+}
+
+/**
+ * 查询指定提交（含祖先提交）可达的最近一次 Tag 名称。
+ */
+export async function loadLatestTagForCommit(
+  repoPath: string,
+  commitHash: string,
+): Promise<string | null> {
+  const descRes = await execGit(
+    repoPath,
+    ["describe", "--tags", "--abbrev=0", commitHash],
+    15_000,
+  );
+  if (descRes.code !== 0) {
+    return null;
+  }
+  const described = descRes.stdout.trim();
+  if (!described) {
+    return null;
+  }
+
+  const pointsRes = await execGit(
+    repoPath,
+    ["tag", "--points-at", `${described}^{commit}`, "--sort=-version:refname"],
+    15_000,
+  );
+  if (pointsRes.code === 0) {
+    const firstTag = pointsRes.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    if (firstTag) {
+      return firstTag;
+    }
+  }
+
+  return described;
+}
+
+/**
+ * 将指定本地标签推送到远程仓库（优先 origin）。
+ */
+export async function pushTagToRemote(
+  repoPath: string,
+  tagName: string,
+): Promise<string> {
+  const trimmed = tagName.trim();
+  if (!trimmed) {
+    throw new Error("标签名称不能为空");
+  }
+
+  const remoteRes = await execGit(repoPath, ["remote"], 10_000);
+  const remotes =
+    remoteRes.code === 0
+      ? remoteRes.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+      : [];
+  const remote = remotes.includes("origin") ? "origin" : (remotes[0] ?? "origin");
+
+  const res = await execGit(
+    repoPath,
+    ["push", remote, `refs/tags/${trimmed}`],
+    60_000,
+  );
+  if (res.code !== 0) {
+    throw new Error(
+      cleanGitOutput(res.stderr) ||
+        cleanGitOutput(res.stdout) ||
+        `推送标签 ${trimmed} 到 ${remote} 失败`,
+    );
+  }
+  return `已推送到 ${remote}`;
 }

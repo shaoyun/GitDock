@@ -1,6 +1,6 @@
 {
-  "name": "ProjectLabs",
-  "id": "dev.shaoyun.projectlabs",
+  "name": "GitDock",
+  "id": "dev.shaoyun.gitdock",
   "version": "0.1.0",
   "build": 1,
   "entry": "App.tsx",
@@ -12,7 +12,7 @@
     }
   },
   "window": {
-    "title": "ProjectLabs",
+    "title": "GitDock",
     "defaultSize": { "width": 1360, "height": 800 },
     "minSize": { "width": 960, "height": 540 },
     "titleBar": {

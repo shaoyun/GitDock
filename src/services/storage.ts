@@ -1,11 +1,13 @@
 import { Storage } from "nsh";
 import type { ProjectConfig } from "../types";
 
-const PROJECTS_KEY = "projectlabs.projects.v1";
-const SIDEBAR_WIDTH_KEY = "projectlabs.sidebarWidth.v1";
-const CHANGES_WIDTH_KEY = "projectlabs.changesWidth.v1";
-const CHANGES_VIEW_MODE_KEY = "projectlabs.changesViewMode.v1";
-const COMMIT_DETAIL_HEIGHT_KEY = "projectlabs.commitDetailHeight.v2";
+const PROJECTS_KEY = "gitdock.projects.v1";
+const LEGACY_PROJECTS_KEY = "projectlabs.projects.v1";
+const SIDEBAR_WIDTH_KEY = "gitdock.sidebarWidth.v1";
+const CHANGES_WIDTH_KEY = "gitdock.changesWidth.v1";
+const CHANGES_VISIBLE_KEY = "gitdock.changesVisible.v1";
+const CHANGES_VIEW_MODE_KEY = "gitdock.changesViewMode.v1";
+const COMMIT_DETAIL_HEIGHT_KEY = "gitdock.commitDetailHeight.v2";
 
 export type ChangesViewMode = "tree" | "flat";
 
@@ -41,7 +43,9 @@ export function clampCommitDetailHeight(height: number): number {
 
 export async function loadProjects(): Promise<ProjectConfig[]> {
   try {
-    const raw = await Storage.getItem(PROJECTS_KEY);
+    const raw =
+      (await Storage.getItem(PROJECTS_KEY)) ||
+      (await Storage.getItem(LEGACY_PROJECTS_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -99,6 +103,23 @@ export async function saveChangesWidth(width: number): Promise<void> {
     await Storage.setItem(CHANGES_WIDTH_KEY, String(clampChangesWidth(width)));
   } catch (err) {
     console.warn("保存变更栏宽度失败:", err);
+  }
+}
+
+export async function loadChangesVisible(): Promise<boolean> {
+  try {
+    const raw = await Storage.getItem(CHANGES_VISIBLE_KEY);
+    return raw !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export async function saveChangesVisible(visible: boolean): Promise<void> {
+  try {
+    await Storage.setItem(CHANGES_VISIBLE_KEY, visible ? "1" : "0");
+  } catch (err) {
+    console.warn("保存变更栏显示状态失败:", err);
   }
 }
 

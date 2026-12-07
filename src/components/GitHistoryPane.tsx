@@ -1,11 +1,16 @@
 import { Canvas, colorScheme, Scroll, Text, View } from "nsh";
-import { Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
-import { currentWindow } from "nsh/desktop";
+import { AlertDialog, Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { currentWindow, Menu } from "nsh/desktop";
+import branchIcon from "../../assets/menu-branch.svg";
+import cherryPickIcon from "../../assets/menu-cherry-pick.svg";
+import tagIcon from "../../assets/menu-tag.svg";
 import type { CommitGraphRow } from "../services/gitGraphLayout";
+import { loadGitBranches } from "../services/gitRepoService";
 import { MAX_COMMIT_DETAIL_HEIGHT, MIN_COMMIT_DETAIL_HEIGHT } from "../services/storage";
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
 import type { GitCommitFileStat, GitRefBadge } from "../types";
+import { ChevronIcon, GitBranchIcon, SidebarRightIcon } from "./Icons";
 
 export interface GitHistoryPaneProps {
   workspaceStore: WorkspaceStore;
@@ -15,6 +20,25 @@ export interface GitHistoryPaneProps {
 const ROW_HEIGHT = 30;
 const LANE_SPACING = 14;
 const LANE_OFFSET_X = 12;
+const MAX_INLINE_REF_BADGES = 3;
+
+const REF_KIND_PRIORITY: Record<GitRefBadge["kind"], number> = {
+  head: 0,
+  tag: 1,
+  branch: 2,
+  remote: 3,
+};
+
+function orderRefBadges(refs: GitRefBadge[]): GitRefBadge[] {
+  if (refs.length <= 1) return refs;
+  return refs
+    .map((badge, index) => ({ badge, index }))
+    .sort((a, b) => {
+      const diff = REF_KIND_PRIORITY[a.badge.kind] - REF_KIND_PRIORITY[b.badge.kind];
+      return diff !== 0 ? diff : a.index - b.index;
+    })
+    .map((entry) => entry.badge);
+}
 
 function laneX(col: number): number {
   return LANE_OFFSET_X + col * LANE_SPACING;
@@ -23,7 +47,7 @@ function laneX(col: number): number {
 function RefBadge(props: { badge: () => GitRefBadge }) {
   return (
     <View
-      class="shrink-0 rounded-full border px-1.5 py-0.5"
+      class="max-w-[160px] shrink-0 overflow-hidden rounded-full border px-1.5 py-0.5"
       classList={{
         "border-blue-600 bg-blue-600 dark:border-blue-500 dark:bg-blue-500":
           props.badge().kind === "head",
@@ -59,7 +83,7 @@ function CommitGraphCell(props: {
     <Canvas
       testID={`commit-graph-${props.row().commit.shortHash}`}
       style={{ width: props.graphWidth(), height: ROW_HEIGHT }}
-      class="shrink-0"
+      class="shrink-0 overflow-hidden"
       draw={(cx, { height }) => {
         const r = props.row();
         const cy = height / 2;
@@ -146,10 +170,30 @@ function CommitGraphCell(props: {
 function CommitRow(props: {
   row: () => CommitGraphRow;
   graphWidth: () => number;
+  workspaceStore: WorkspaceStore;
   detailStore: RepoDetailStore;
 }) {
   const isSelected = () =>
     props.detailStore.selectedCommitHash() === props.row().commit.hash;
+  const orderedRefs = () => orderRefBadges(props.row().commit.refs);
+  const visibleRefs = () => orderedRefs().slice(0, MAX_INLINE_REF_BADGES);
+  const hiddenRefCount = () => Math.max(0, orderedRefs().length - MAX_INLINE_REF_BADGES);
+
+  const confirmCherryPick = async () => {
+    const commit = props.row().commit;
+    const branchName = props.workspaceStore.selectedRepoDetail()?.repo.branch;
+    const { action } = await AlertDialog.show({
+      title: `Cherry-Pick 提交 ${commit.shortHash}？`,
+      description: `将提交「${commit.subject || commit.shortHash}」的改动应用到当前分支${branchName ? `「${branchName}」` : ""}。${commit.parents.length > 1 ? "该提交为合并提交，将按主干父提交 (-m 1) 应用。" : ""}`,
+      actions: [
+        { id: "cancel", label: "取消", role: "cancel" },
+        { id: "confirm", label: "Cherry-Pick", role: "default" },
+      ],
+    });
+    if (action === "confirm") {
+      await props.detailStore.cherryPickCommit(commit);
+    }
+  };
 
   return (
     <Button
@@ -158,8 +202,57 @@ function CommitRow(props: {
       onPress={() => {
         void props.detailStore.selectCommit(props.row().commit.hash);
       }}
+      onContextMenu={(e) => {
+        const commit = props.row().commit;
+        const selectedRepo = props.workspaceStore.selectedRepoDetail();
+        const busy = props.detailStore.actionBusy();
+        void Menu.popup(
+          [
+            {
+              label: "Cherry-Pick",
+              icon: cherryPickIcon,
+              disabled: busy,
+              onSelect: () => {
+                void confirmCherryPick();
+              },
+            },
+            {
+              label: "从此提交新建分支…",
+              icon: branchIcon,
+              disabled: busy,
+              onSelect: () => {
+                if (!selectedRepo) return;
+                props.detailStore.openCommitActionDialog({
+                  kind: "new-branch",
+                  projectId: selectedRepo.project.id,
+                  repoPath: selectedRepo.repo.path,
+                  repoName: selectedRepo.repo.name,
+                  commit,
+                });
+              },
+            },
+            { type: "separator" },
+            {
+              label: "新建标签…",
+              icon: tagIcon,
+              disabled: busy,
+              onSelect: () => {
+                if (!selectedRepo) return;
+                props.detailStore.openCommitActionDialog({
+                  kind: "new-tag",
+                  projectId: selectedRepo.project.id,
+                  repoPath: selectedRepo.repo.path,
+                  repoName: selectedRepo.repo.name,
+                  commit,
+                });
+              },
+            },
+          ],
+          e.pagePosition,
+        );
+      }}
       style={{ height: ROW_HEIGHT }}
-      class="w-full flex-row items-center pr-4 transition-colors hover:bg-zinc-50 active:bg-zinc-100 dark:hover:bg-zinc-900/60 dark:active:bg-zinc-900"
+      class="w-full flex-row items-center overflow-hidden pr-4 transition-colors hover:bg-zinc-50 active:bg-zinc-100 dark:hover:bg-zinc-900/60 dark:active:bg-zinc-900"
       classList={{
         "bg-blue-500/10 hover:bg-blue-500/14 dark:bg-blue-500/18 dark:hover:bg-blue-500/24":
           isSelected(),
@@ -169,17 +262,30 @@ function CommitRow(props: {
       <CommitGraphCell row={props.row} graphWidth={props.graphWidth} />
 
       {/* 中间：彩色分支/Tag 徽标 + 提交说明 */}
-      <View class="min-w-0 flex-1 flex-row items-center gap-1.5 pr-2">
-        <If when={props.row().commit.refs.length > 0}>
+      <View
+        testID={`commit-subject-cell-${props.row().commit.shortHash}`}
+        class="mr-2 min-w-0 flex-1 flex-row items-center gap-1.5 overflow-hidden"
+      >
+        <If when={visibleRefs().length > 0}>
           <View class="shrink-0 flex-row items-center gap-1">
-            <Each of={props.row().commit.refs} key={(b) => `${b.kind}:${b.name}`}>
+            <Each of={visibleRefs()} key={(b) => `${b.kind}:${b.name}`}>
               {(badge) => <RefBadge badge={badge} />}
             </Each>
+            <If when={hiddenRefCount() > 0}>
+              <View
+                testID={`commit-refs-more-${props.row().commit.shortHash}`}
+                class="shrink-0 rounded-full border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 dark:border-zinc-700 dark:bg-zinc-800"
+              >
+                <Text class="text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                  {`+${hiddenRefCount()}`}
+                </Text>
+              </View>
+            </If>
           </View>
         </If>
         <Text
           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-          class="min-w-0 flex-1 text-[12px] font-normal text-zinc-800 dark:text-zinc-100"
+          class="min-w-0 flex-1 overflow-hidden text-[12px] font-normal text-zinc-800 dark:text-zinc-100"
           classList={{
             "font-medium text-blue-700 dark:text-blue-300": isSelected(),
             "text-zinc-500 dark:text-zinc-400": props.row().isMerge && !isSelected(),
@@ -190,17 +296,26 @@ function CommitRow(props: {
       </View>
 
       {/* 右侧同列对齐：相对时间 · 提交人 · 短 Commit ID */}
-      <View class="shrink-0 flex-row items-center gap-2.5">
-        <Text class="w-[78px] text-right text-[11px] font-normal text-zinc-500 dark:text-zinc-400">
+      <View class="shrink-0 flex-row items-center gap-2.5 overflow-hidden">
+        <Text
+          testID={`commit-date-${props.row().commit.shortHash}`}
+          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          class="w-[78px] shrink-0 overflow-hidden text-right text-[11px] font-normal text-zinc-500 dark:text-zinc-400"
+        >
           {props.row().commit.relativeDate}
         </Text>
         <Text
+          testID={`commit-author-${props.row().commit.shortHash}`}
           style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-          class="w-[84px] text-[11px] font-normal text-zinc-600 dark:text-zinc-300"
+          class="w-[84px] shrink-0 overflow-hidden text-[11px] font-normal text-zinc-600 dark:text-zinc-300"
         >
           {props.row().commit.authorName}
         </Text>
-        <Text class="w-[58px] text-right font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
+        <Text
+          testID={`commit-hash-${props.row().commit.shortHash}`}
+          style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+          class="w-[58px] shrink-0 overflow-hidden text-right font-mono text-[11px] text-zinc-500 dark:text-zinc-400"
+        >
           {props.row().commit.shortHash}
         </Text>
       </View>
@@ -283,6 +398,61 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
   const win = currentWindow();
   const selectedRepo = () => props.workspaceStore.selectedRepoDetail();
 
+  const scopeLabel = () => {
+    const ref = props.detailStore.historyBranchRef();
+    if (ref) return ref;
+    return props.detailStore.showAllBranches() ? "全部分支" : "当前分支";
+  };
+  const scopeHighlighted = () =>
+    Boolean(props.detailStore.historyBranchRef()) || props.detailStore.showAllBranches();
+
+  // 下拉选择要查看历史的分支：只切换 git log 的范围，不执行 checkout
+  const openHistoryScopeMenu = async () => {
+    const detail = selectedRepo();
+    if (!detail) return;
+    const store = props.detailStore;
+    const activeRef = store.historyBranchRef();
+    const allMode = store.showAllBranches();
+
+    let local: string[] = [];
+    let remote: string[] = [];
+    try {
+      const result = await loadGitBranches(detail.repo.path);
+      local = result.local.map((b) => b.name);
+      remote = result.remote.map((b) => b.name);
+    } catch {
+      // 读取分支失败时仍提供「当前分支 / 全部分支」两项
+    }
+
+    void Menu.popup([
+      {
+        label: "当前分支",
+        checked: !activeRef && !allMode,
+        onSelect: () => store.setHistoryScope({ kind: "current" }),
+      },
+      {
+        label: "全部分支",
+        checked: !activeRef && allMode,
+        onSelect: () => store.setHistoryScope({ kind: "all" }),
+      },
+      local.length > 0 && { type: "separator" as const },
+      ...local.map((name) => ({
+        label: name,
+        checked: activeRef === name,
+        onSelect: () => store.setHistoryScope({ kind: "branch", name }),
+      })),
+      remote.length > 0 && { type: "separator" as const },
+      remote.length > 0 && {
+        label: "远程分支",
+        submenu: remote.map((name) => ({
+          label: name,
+          checked: activeRef === name,
+          onSelect: () => store.setHistoryScope({ kind: "branch", name }),
+        })),
+      },
+    ]);
+  };
+
   const graphWidth = () =>
     Math.max(54, Math.min(props.detailStore.graphLayout().maxCols, 10) * LANE_SPACING + 16);
 
@@ -319,41 +489,63 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
               >
                 {detail().repo.name}
               </Text>
-              <View class="rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 dark:border-zinc-800 dark:bg-zinc-900">
+              <Button
+                testID="history-branch-switcher-btn"
+                accessibilityLabel="打开分支切换与管理面板"
+                onPress={() => {
+                  const d = detail();
+                  props.detailStore.openBranchDialog({
+                    projectId: d.project.id,
+                    repoPath: d.repo.path,
+                    repoName: d.repo.name,
+                  });
+                }}
+                class="flex-row items-center gap-1 rounded-md border border-zinc-200/80 bg-zinc-50 px-2 py-0.5 hover:bg-zinc-100 active:bg-zinc-200 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              >
+                <GitBranchIcon
+                  size={11}
+                  tone={() => (detail().repo.isDetached ? "detached" : "selected")}
+                />
                 <Text
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                   class="text-[11px] font-medium text-zinc-600 dark:text-zinc-300"
                 >
                   {detail().repo.branch}
                 </Text>
-              </View>
+              </Button>
             </View>
           )}
         </If>
 
+        <View class="ml-auto flex-row items-center gap-1.5">
         <If when={selectedRepo()}>
           <View class="flex-row items-center gap-1.5">
             <Button
-              testID="toggle-all-branches-btn"
-              accessibilityLabel="切换显示全部分支或仅当前分支"
-              onPress={() => props.detailStore.toggleShowAllBranches()}
-              class="rounded-md border px-2 py-1 active:bg-zinc-200"
+              testID="history-scope-btn"
+              accessibilityLabel="选择要查看历史的分支（不会切换分支）"
+              onPress={() => {
+                void openHistoryScopeMenu();
+              }}
+              class="max-w-[180px] flex-row items-center gap-1 rounded-md border px-2 py-1 active:bg-zinc-200"
               classList={{
                 "border-blue-200 bg-blue-50 hover:bg-blue-100/70 dark:border-blue-800/70 dark:bg-blue-950/60 dark:hover:bg-blue-900/50":
-                  props.detailStore.showAllBranches(),
+                  scopeHighlighted(),
                 "border-zinc-200/90 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800":
-                  !props.detailStore.showAllBranches(),
+                  !scopeHighlighted(),
               }}
             >
               <Text
-                class="text-[11px] font-medium"
+                testID="history-scope-label"
+                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                class="min-w-0 shrink text-[11px] font-medium"
                 classList={{
-                  "text-blue-700 dark:text-blue-300": props.detailStore.showAllBranches(),
-                  "text-zinc-700 dark:text-zinc-200": !props.detailStore.showAllBranches(),
+                  "text-blue-700 dark:text-blue-300": scopeHighlighted(),
+                  "text-zinc-700 dark:text-zinc-200": !scopeHighlighted(),
                 }}
               >
-                {props.detailStore.showAllBranches() ? "全部分支" : "当前分支"}
+                {scopeLabel()}
               </Text>
+              <ChevronIcon testID="history-scope-chevron" collapsed={() => false} size={14} />
             </Button>
 
             <View class="w-40 flex-row items-center rounded-md border border-zinc-200/90 bg-zinc-50/90 px-2 py-1 dark:border-zinc-800 dark:bg-[#17181C]">
@@ -388,7 +580,53 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
             </Button>
           </View>
         </If>
+        <If when={!props.detailStore.changesPaneVisible()}>
+          <Button
+            testID="open-changes-pane-btn"
+            accessibilityLabel="打开变更与提交侧边栏"
+            onPress={() => props.detailStore.setChangesPaneVisible(true)}
+            class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-zinc-100 active:bg-zinc-200 dark:hover:bg-zinc-800 dark:active:bg-zinc-700"
+          >
+            <SidebarRightIcon size={16} />
+          </Button>
+        </If>
+        </View>
       </View>
+
+      {/* 历史操作反馈横幅 */}
+      <If when={props.detailStore.historyActionStatus()}>
+        {(st) => (
+          <View
+            testID="history-action-status"
+            class="mx-3 mt-2 flex-row items-start justify-between gap-2 rounded-lg border px-3 py-1.5"
+            classList={{
+              "border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/50":
+                st().kind === "success",
+              "border-rose-200 bg-rose-50 dark:border-rose-900/60 dark:bg-rose-950/50":
+                st().kind === "error",
+            }}
+          >
+            <Text
+              style={{ numberOfLines: 3, textOverflow: "ellipsis" }}
+              class="min-w-0 flex-1 text-[11px]"
+              classList={{
+                "text-emerald-700 dark:text-emerald-300": st().kind === "success",
+                "text-rose-600 dark:text-rose-400": st().kind === "error",
+              }}
+            >
+              {st().message}
+            </Text>
+            <Button
+              testID="close-history-action-status-btn"
+              accessibilityLabel="关闭历史操作提示"
+              onPress={() => props.detailStore.clearHistoryActionStatus()}
+              class="size-4 items-center justify-center rounded"
+            >
+              <Text class="text-[11px] text-zinc-400 dark:text-zinc-500">×</Text>
+            </Button>
+          </View>
+        )}
+      </If>
 
       {/* 主体区域 */}
       <If
@@ -421,38 +659,42 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
           <ResizablePanel minSize={160} class="min-h-0 flex-1">
             <View class="min-h-0 flex-1">
               {/* 表头栏 */}
-              <View class="h-7 flex-row items-center border-b border-zinc-200/80 bg-[#FAFAFB] pr-4 dark:border-zinc-800/90 dark:bg-[#131418]">
-                <View testID="history-header-graph" style={{ width: graphWidth() }} class="shrink-0 pl-3">
+              <View class="h-7 flex-row items-center overflow-hidden border-b border-zinc-200/80 bg-[#FAFAFB] pr-4 dark:border-zinc-800/90 dark:bg-[#131418]">
+                <View
+                  testID="history-header-graph"
+                  style={{ width: graphWidth() }}
+                  class="shrink-0 overflow-hidden pl-3"
+                >
                   <Text
                     testID="history-header-graph-text"
-                    style={{ numberOfLines: 1 }}
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                     class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                   >
                     Graph
                   </Text>
                 </View>
                 <Text
-                  style={{ numberOfLines: 1 }}
-                  class="min-w-0 flex-1 text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                  style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                  class="mr-2 min-w-0 flex-1 overflow-hidden text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                 >
                   提交说明
                 </Text>
-                <View class="shrink-0 flex-row items-center gap-2.5">
+                <View class="shrink-0 flex-row items-center gap-2.5 overflow-hidden">
                   <Text
-                    style={{ numberOfLines: 1 }}
-                    class="w-[78px] text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    class="w-[78px] shrink-0 overflow-hidden text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                   >
                     时间
                   </Text>
                   <Text
-                    style={{ numberOfLines: 1 }}
-                    class="w-[84px] text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    class="w-[84px] shrink-0 overflow-hidden text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                   >
                     作者
                   </Text>
                   <Text
-                    style={{ numberOfLines: 1 }}
-                    class="w-[58px] text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
+                    style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                    class="w-[58px] shrink-0 overflow-hidden text-right text-[11px] font-medium text-zinc-500 dark:text-zinc-400"
                   >
                     Commit
                   </Text>
@@ -486,6 +728,7 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
                               <CommitRow
                                 row={row}
                                 graphWidth={graphWidth}
+                                workspaceStore={props.workspaceStore}
                                 detailStore={props.detailStore}
                               />
                             )}
@@ -569,9 +812,24 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
                                 </Text>
                                 <If when={selectedCommitItem()}>
                                   {(item) => (
-                                    <Text class="text-[11px] text-zinc-500 dark:text-zinc-400">
-                                      {`${item().authorName} <${item().authorEmail}> · ${item().relativeDate}`}
-                                    </Text>
+                                    <View class="gap-1.5">
+                                      <Text class="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                        {`${item().authorName} <${item().authorEmail}> · ${item().relativeDate}`}
+                                      </Text>
+                                      <If when={item().refs.length > 0}>
+                                        <View
+                                          testID="commit-detail-refs"
+                                          class="flex-row flex-wrap items-center gap-1"
+                                        >
+                                          <Each
+                                            of={orderRefBadges(item().refs)}
+                                            key={(b) => `${b.kind}:${b.name}`}
+                                          >
+                                            {(badge) => <RefBadge badge={badge} />}
+                                          </Each>
+                                        </View>
+                                      </If>
+                                    </View>
                                   )}
                                 </If>
                               </View>

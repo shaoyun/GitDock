@@ -104,3 +104,39 @@ export interface GitChangesSummary {
   totalAdded: number;
   totalDeleted: number;
 }
+
+/** Git 分支列表条目（本地或远程） */
+export interface GitBranchItem {
+  name: string;
+  shortName: string;
+  kind: "local" | "remote";
+  isCurrent: boolean;
+  upstream: string | null;
+  remoteName?: string;
+  commitShortHash?: string;
+}
+
+/** 仓库分支查询结果 */
+export interface GitBranchesResult {
+  currentBranch: string;
+  isDetached: boolean;
+  local: GitBranchItem[];
+  remote: GitBranchItem[];
+}
+
+/** 分支切换与管理弹窗目标仓库 */
+export interface BranchDialogTarget {
+  projectId: string;
+  repoPath: string;
+  repoName: string;
+  initialAction?: "set-upstream";
+}
+
+/** 历史提交右键快捷弹窗目标（基于提交新建分支或新建标签） */
+export interface CommitActionDialogTarget {
+  kind: "new-branch" | "new-tag";
+  projectId: string;
+  repoPath: string;
+  repoName: string;
+  commit: GitCommitItem;
+}

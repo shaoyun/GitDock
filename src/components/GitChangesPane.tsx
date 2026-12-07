@@ -5,7 +5,7 @@ import { buildCompactChangeTree, type ChangeDirNode } from "../services/changeTr
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
 import type { GitFileChange } from "../types";
-import { ChevronIcon, FolderClosedIcon, FolderOpenIcon } from "./Icons";
+import { ChevronIcon, CloseIcon, FolderClosedIcon, FolderOpenIcon } from "./Icons";
 
 export interface GitChangesPaneProps {
   workspaceStore: WorkspaceStore;
@@ -410,6 +410,17 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     return ahead > 0 ? `推送 ↑${ahead}` : "推送";
   };
 
+  const openSetUpstreamDialog = () => {
+    const detail = selectedRepo();
+    if (!detail) return;
+    props.detailStore.openBranchDialog({
+      projectId: detail.project.id,
+      repoPath: detail.repo.path,
+      repoName: detail.repo.name,
+      initialAction: "set-upstream",
+    });
+  };
+
   return (
     <View
       testID="git-changes-pane"
@@ -492,6 +503,14 @@ export function GitChangesPane(props: GitChangesPaneProps) {
             </Button>
           </View>
         </If>
+        <Button
+          testID="close-changes-pane-btn"
+          accessibilityLabel="关闭变更与提交侧边栏"
+          onPress={() => props.detailStore.setChangesPaneVisible(false)}
+          class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-zinc-200/80 active:bg-zinc-300/80 dark:hover:bg-zinc-800"
+        >
+          <CloseIcon size={14} />
+        </Button>
       </View>
 
       {/* 主体内容：上方为变更文件列表，底部为提交与推送区域 */}
@@ -608,16 +627,44 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                       st().kind === "error",
                   }}
                 >
-                  <Text
-                    style={{ numberOfLines: 4, textOverflow: "ellipsis" }}
-                    class="min-w-0 flex-1 text-[11px]"
-                    classList={{
-                      "text-emerald-700 dark:text-emerald-300": st().kind === "success",
-                      "text-rose-600 dark:text-rose-400": st().kind === "error",
-                    }}
-                  >
-                    {st().message}
-                  </Text>
+                  <View class="min-w-0 flex-1 gap-1.5">
+                    <Text
+                      style={{ numberOfLines: 4, textOverflow: "ellipsis" }}
+                      class="text-[11px]"
+                      classList={{
+                        "text-emerald-700 dark:text-emerald-300": st().kind === "success",
+                        "text-rose-600 dark:text-rose-400": st().kind === "error",
+                      }}
+                    >
+                      {st().message}
+                    </Text>
+                    <If when={st().kind === "error" && st().recovery === "missing-upstream"}>
+                      <View class="flex-row items-center gap-1.5">
+                        <Button
+                          testID="banner-push-upstream-btn"
+                          disabled={props.detailStore.actionBusy()}
+                          onPress={() => {
+                            void props.detailStore.push();
+                          }}
+                          class="rounded border border-rose-200 bg-white px-2 py-0.5 hover:bg-rose-50 active:bg-rose-100 disabled:opacity-40 dark:border-rose-800/70 dark:bg-zinc-900 dark:hover:bg-rose-950/60"
+                        >
+                          <Text class="text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                            推送并关联
+                          </Text>
+                        </Button>
+                        <Button
+                          testID="banner-set-upstream-btn"
+                          disabled={props.detailStore.actionBusy()}
+                          onPress={openSetUpstreamDialog}
+                          class="rounded border border-zinc-200 bg-white px-2 py-0.5 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+                        >
+                          <Text class="text-[10px] font-medium text-zinc-700 dark:text-zinc-200">
+                            设置上游…
+                          </Text>
+                        </Button>
+                      </View>
+                    </If>
+                  </View>
                   <Button
                     onPress={() => props.detailStore.clearActionStatus()}
                     class="size-4 items-center justify-center rounded"
@@ -630,7 +677,7 @@ export function GitChangesPane(props: GitChangesPaneProps) {
 
             <If when={summary()}>
               {(s) => (
-                <View class="flex-row items-center justify-between">
+                <View class="flex-row items-center justify-between gap-2">
                   <Text
                     style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                     class="min-w-0 flex-1 text-[11px] font-medium text-zinc-600 dark:text-zinc-400"
@@ -638,6 +685,18 @@ export function GitChangesPane(props: GitChangesPaneProps) {
                     {s().upstream ? `${s().branch} → ${s().upstream}` : `当前分支：${s().branch}`}
                   </Text>
                   <View class="flex-row items-center gap-1.5">
+                    <If when={!s().upstream && Boolean(s().branch) && !s().branch.startsWith("HEAD")}>
+                      <Button
+                        testID="composer-set-upstream-btn"
+                        disabled={props.detailStore.actionBusy()}
+                        onPress={openSetUpstreamDialog}
+                        class="rounded border border-zinc-200/90 bg-[#F8F9FB] px-1.5 py-0.5 hover:bg-zinc-100 active:bg-zinc-200 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700"
+                      >
+                        <Text class="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                          设置上游
+                        </Text>
+                      </Button>
+                    </If>
                     <If when={s().ahead > 0}>
                       <Text class="font-mono text-[11px] font-medium text-blue-600 dark:text-blue-400">
                         {`↑${s().ahead}`}
