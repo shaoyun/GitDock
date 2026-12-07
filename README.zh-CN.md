@@ -4,7 +4,7 @@
 
 GitDock 是一款基于 `nsh` 框架（TSX + QuickJS 原生运行时）开发的 **macOS 多项目 Git 管理工具**。把多个本地项目文件夹添加进来，它会自动扫描其中的 Git 仓库，并以三栏布局集中展示分支、提交历史与工作区变更，常用的 Git 操作都能在界面里完成。
 
-![GitDock 界面预览](docs/preview.png)
+![GitDock 界面预览](docs/product-redacted.png)
 
 ## 界面布局
 
