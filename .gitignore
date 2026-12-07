@@ -1,0 +1,39 @@
+# NSH 构建缓存、类型生成与打包产物
+.nsh/
+target/
+dist/
+build/
+
+# macOS 系统文件
+.DS_Store
+**/.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# 依赖与包管理缓存
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# 环境变量与本地密钥
+.env
+.env.local
+.env.*.local
+
+# 日志与临时文件
+*.log
+*.tmp
+*.swp
+*.swo
+*~
+
+# 编辑器与 IDE
+.idea/
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln

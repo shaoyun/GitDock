@@ -1,0 +1,54 @@
+{
+  "name": "ProjectLabs",
+  "id": "dev.shaoyun.projectlabs",
+  "version": "0.1.0",
+  "build": 1,
+  "entry": "App.tsx",
+  "icon": "assets/icon.png",
+  "appearance": "system",
+  "tailwind": {
+    "fontFamily": {
+      "sans": "Google Sans, 'PingFang SC', sans-serif"
+    }
+  },
+  "window": {
+    "title": "ProjectLabs",
+    "defaultSize": { "width": 1360, "height": 800 },
+    "minSize": { "width": 960, "height": 540 },
+    "titleBar": {
+      "style": "hidden",
+      "height": 42
+    }
+  },
+  "capabilities": {
+    "fs": {
+      "read": ["/", "${homeDir}", "${dataDir}"],
+      "write": ["${dataDir}", "/tmp", "/private/tmp"]
+    },
+    "process": {
+      "execute": [
+        "git",
+        "/usr/bin/git",
+        "osascript",
+        "/usr/bin/osascript",
+        "open",
+        "/usr/bin/open"
+      ],
+      "env": [
+        "SSH_AUTH_SOCK",
+        "GIT_SSH_COMMAND",
+        "GIT_ASKPASS",
+        "USER",
+        "LOGNAME",
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL"
+      ]
+    },
+    "homeDir": true,
+    "application": true,
+    "clipboard": true,
+    "windows": true
+  }
+}
