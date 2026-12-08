@@ -91,7 +91,8 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
   const historyActionStatus = signal<{ kind: "success" | "error"; message: string } | null>(null);
 
   let currentRepoPath: string | null = null;
-  let loadGeneration = 0;
+  let historyGeneration = 0;
+  let changesGeneration = 0;
   let detailGeneration = 0;
   let diffGeneration = 0;
 
@@ -133,69 +134,93 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     void saveChangesViewMode(next);
   };
 
-  const loadHistoryForPath = async (repoPath: string, gen: number): Promise<void> => {
-    commitsLoading.set(true);
-    commitsError.set(null);
+  const loadHistoryForPath = async (
+    repoPath: string,
+    gen: number,
+    options?: { silent?: boolean },
+  ): Promise<void> => {
+    if (!options?.silent) {
+      commitsLoading.set(true);
+      commitsError.set(null);
+    }
     try {
       const list = await loadGitHistory(repoPath, {
         limit: 150,
         allBranches: showAllBranches(),
         ref: historyBranchRef() ?? undefined,
       });
-      if (gen !== loadGeneration || currentRepoPath !== repoPath) return;
-      commits.set(list);
+      if (gen !== historyGeneration || currentRepoPath !== repoPath) return;
+      batch(() => {
+        commits.set(list);
+        commitsError.set(null);
+      });
     } catch (err) {
-      if (gen !== loadGeneration || currentRepoPath !== repoPath) return;
-      commitsError.set(err instanceof Error ? err.message : "读取提交历史失败");
-      commits.set([]);
+      if (gen !== historyGeneration || currentRepoPath !== repoPath) return;
+      if (!options?.silent) {
+        commitsError.set(err instanceof Error ? err.message : "读取提交历史失败");
+        commits.set([]);
+      }
     } finally {
-      if (gen === loadGeneration && currentRepoPath === repoPath) {
+      if (gen === historyGeneration && currentRepoPath === repoPath) {
         commitsLoading.set(false);
       }
     }
   };
 
-  const loadChangesForPath = async (repoPath: string, gen: number): Promise<void> => {
-    changesLoading.set(true);
-    changesError.set(null);
+  const loadChangesForPath = async (
+    repoPath: string,
+    gen: number,
+    options?: { silent?: boolean },
+  ): Promise<void> => {
+    if (!options?.silent) {
+      changesLoading.set(true);
+      changesError.set(null);
+    }
     try {
       const summary = await loadGitChanges(repoPath);
-      if (gen !== loadGeneration || currentRepoPath !== repoPath) return;
-      changes.set(summary);
+      if (gen !== changesGeneration || currentRepoPath !== repoPath) return;
+      batch(() => {
+        changes.set(summary);
+        changesError.set(null);
+      });
     } catch (err) {
-      if (gen !== loadGeneration || currentRepoPath !== repoPath) return;
-      changesError.set(err instanceof Error ? err.message : "读取工作区变更失败");
-      changes.set(null);
+      if (gen !== changesGeneration || currentRepoPath !== repoPath) return;
+      if (!options?.silent) {
+        changesError.set(err instanceof Error ? err.message : "读取工作区变更失败");
+        changes.set(null);
+      }
     } finally {
-      if (gen === loadGeneration && currentRepoPath === repoPath) {
+      if (gen === changesGeneration && currentRepoPath === repoPath) {
         changesLoading.set(false);
       }
     }
   };
 
-  const refreshCurrentRepo = async (): Promise<void> => {
+  const refreshCurrentRepo = async (options?: { silent?: boolean }): Promise<void> => {
     const repoPath = currentRepoPath;
     if (!repoPath) return;
-    loadGeneration += 1;
-    const gen = loadGeneration;
+    historyGeneration += 1;
+    changesGeneration += 1;
+    const histGen = historyGeneration;
+    const chgGen = changesGeneration;
     await Promise.all([
-      loadHistoryForPath(repoPath, gen),
-      loadChangesForPath(repoPath, gen),
+      loadHistoryForPath(repoPath, histGen, options),
+      loadChangesForPath(repoPath, chgGen, options),
     ]);
   };
 
   const refreshHistoryOnly = async (): Promise<void> => {
     const repoPath = currentRepoPath;
     if (!repoPath) return;
-    loadGeneration += 1;
-    await loadHistoryForPath(repoPath, loadGeneration);
+    historyGeneration += 1;
+    await loadHistoryForPath(repoPath, historyGeneration);
   };
 
-  const refreshChangesOnly = async (): Promise<void> => {
+  const refreshChangesOnly = async (options?: { silent?: boolean }): Promise<void> => {
     const repoPath = currentRepoPath;
     if (!repoPath) return;
-    loadGeneration += 1;
-    await loadChangesForPath(repoPath, loadGeneration);
+    changesGeneration += 1;
+    await loadChangesForPath(repoPath, changesGeneration, options);
   };
 
   const selectCommit = async (hash: string): Promise<void> => {
@@ -249,7 +274,8 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     }
 
     currentRepoPath = nextPath;
-    loadGeneration += 1;
+    historyGeneration += 1;
+    changesGeneration += 1;
     detailGeneration += 1;
     diffGeneration += 1;
 
@@ -274,10 +300,11 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     });
 
     if (nextPath) {
-      const gen = loadGeneration;
+      const histGen = historyGeneration;
+      const chgGen = changesGeneration;
       void Promise.all([
-        loadHistoryForPath(nextPath, gen),
-        loadChangesForPath(nextPath, gen),
+        loadHistoryForPath(nextPath, histGen),
+        loadChangesForPath(nextPath, chgGen),
       ]);
     }
   });
@@ -354,6 +381,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       if (options?.refreshWorkspaceBranch) {
         void workspaceStore.refreshProject(projectId);
       }
+      void workspaceStore.refreshRepoStatus(repoPath);
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : "操作执行失败";
@@ -567,6 +595,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       historyActionStatus.set({ kind: "success", message: msg });
       await refreshCurrentRepo();
       void workspaceStore.refreshProject(detail.project.id);
+      void workspaceStore.refreshRepoStatus(detail.repo.path);
       return true;
     } catch (err) {
       historyActionStatus.set({
@@ -634,6 +663,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     repoPath: string,
   ): Promise<void> => {
     await workspaceStore.refreshProject(projectId);
+    void workspaceStore.refreshRepoStatus(repoPath);
     if (workspaceStore.selectedRepo()?.repoPath === repoPath) {
       await refreshCurrentRepo();
     }

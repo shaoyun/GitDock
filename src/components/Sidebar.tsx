@@ -1,5 +1,5 @@
 import { Text, View, Scroll } from "nsh";
-import { AlertDialog, Button, Input } from "nsh/base";
+import { AlertDialog, Button, Input, Tooltip } from "nsh/base";
 import { currentWindow, Menu } from "nsh/desktop";
 import { revealInFinder } from "../services/macosBridge";
 import type { RepoDetailStore } from "../store/repoDetailStore";
@@ -20,6 +20,145 @@ function fileUriToPath(uri: string): string | null {
   } catch {
     return null;
   }
+}
+
+function RepoBranchSyncBadges(props: { repo: () => RepoInfo | undefined }) {
+  const syncInfo = () => {
+    const r = props.repo();
+    const s = r?.status;
+    if (!r || !s || (s.ahead <= 0 && s.behind <= 0)) return null;
+    const parts: string[] = [];
+    if (s.behind > 0) parts.push(`落后 ${s.behind} 个提交`);
+    if (s.ahead > 0) parts.push(`领先 ${s.ahead} 个提交`);
+    const prefix = s.upstream ? `上游 ${s.upstream}：` : "分支同步：";
+    return {
+      repoName: r.name,
+      ahead: s.ahead,
+      behind: s.behind,
+      tooltipText: `${prefix}${parts.join(" · ")}`,
+    };
+  };
+
+  return (
+    <If when={syncInfo()}>
+      {(info) => (
+        <View
+          testID={`repo-branch-sync-${info().repoName}`}
+          tooltip={
+            <Tooltip class="rounded-md border border-zinc-200 bg-white px-2 py-1 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+              <Text class="text-[11px] text-zinc-700 dark:text-zinc-200">
+                {info().tooltipText}
+              </Text>
+            </Tooltip>
+          }
+          class="shrink-0 flex-row items-center gap-1"
+        >
+          <If when={info().behind > 0}>
+            <View
+              testID={`repo-branch-behind-${info().repoName}`}
+              class="flex-row items-center rounded-full bg-violet-500/12 px-1.5 py-0.5 dark:bg-violet-500/20"
+            >
+              <Text class="font-mono text-[10px] font-medium text-violet-700 dark:text-violet-300">
+                {`↓${info().behind}`}
+              </Text>
+            </View>
+          </If>
+          <If when={info().ahead > 0}>
+            <View
+              testID={`repo-branch-ahead-${info().repoName}`}
+              class="flex-row items-center rounded-full bg-blue-500/12 px-1.5 py-0.5 dark:bg-blue-500/20"
+            >
+              <Text class="font-mono text-[10px] font-medium text-blue-600 dark:text-blue-300">
+                {`↑${info().ahead}`}
+              </Text>
+            </View>
+          </If>
+        </View>
+      )}
+    </If>
+  );
+}
+
+function RepoChangeBadges(props: { repo: () => RepoInfo | undefined }) {
+  const changeInfo = () => {
+    const r = props.repo();
+    const s = r?.status;
+    if (!r || !s || s.totalChangedFiles <= 0) return null;
+    const parts: string[] = [];
+    if (s.conflictCount > 0) parts.push(`冲突 ${s.conflictCount}`);
+    if (s.stagedCount > 0) parts.push(`已暂存 ${s.stagedCount}`);
+    if (s.unstagedCount > 0) parts.push(`未暂存 ${s.unstagedCount}`);
+    if (s.untrackedCount > 0) parts.push(`未跟踪 ${s.untrackedCount}`);
+    return {
+      repoName: r.name,
+      conflictCount: s.conflictCount,
+      stagedCount: s.stagedCount,
+      unstagedCount: s.unstagedCount,
+      untrackedCount: s.untrackedCount,
+      tooltipText: `工作区变更：${parts.join(" · ")}`,
+    };
+  };
+
+  return (
+    <If when={changeInfo()}>
+      {(info) => (
+        <View
+          testID={`repo-changes-badge-${info().repoName}`}
+          tooltip={
+            <Tooltip class="rounded-md border border-zinc-200 bg-white px-2 py-1 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+              <Text class="text-[11px] text-zinc-700 dark:text-zinc-200">
+                {info().tooltipText}
+              </Text>
+            </Tooltip>
+          }
+          class="shrink-0 flex-row items-center gap-1"
+        >
+          <If when={info().conflictCount > 0}>
+            <View
+              testID={`repo-changes-conflict-${info().repoName}`}
+              class="flex-row items-center rounded-full bg-rose-500/15 px-1.5 py-0.5 dark:bg-rose-500/22"
+            >
+              <Text class="font-mono text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                {`!${info().conflictCount}`}
+              </Text>
+            </View>
+          </If>
+          <If when={info().stagedCount > 0}>
+            <View
+              testID={`repo-changes-staged-${info().repoName}`}
+              class="flex-row items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.5 dark:bg-emerald-500/20"
+            >
+              <View class="size-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400" />
+              <Text class="font-mono text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                {String(info().stagedCount)}
+              </Text>
+            </View>
+          </If>
+          <If when={info().unstagedCount > 0}>
+            <View
+              testID={`repo-changes-unstaged-${info().repoName}`}
+              class="flex-row items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5 dark:bg-amber-500/20"
+            >
+              <View class="size-1.5 rounded-full bg-amber-500 dark:bg-amber-400" />
+              <Text class="font-mono text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                {String(info().unstagedCount)}
+              </Text>
+            </View>
+          </If>
+          <If when={info().untrackedCount > 0}>
+            <View
+              testID={`repo-changes-untracked-${info().repoName}`}
+              class="flex-row items-center rounded-full bg-zinc-200/80 px-1.5 py-0.5 dark:bg-zinc-700/80"
+            >
+              <Text class="font-mono text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                {`?${info().untrackedCount}`}
+              </Text>
+            </View>
+          </If>
+        </View>
+      )}
+    </If>
+  );
 }
 
 function RepoRow(props: {
@@ -77,7 +216,7 @@ function RepoRow(props: {
       }}
     >
       <View class="min-w-0 flex-1 gap-0.5">
-        {/* 主标题：仓库名称 */}
+        {/* 主标题：仓库名称 + 右侧分支同步状态 */}
         <View class="flex-row items-center gap-1.5">
           <Text
             style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
@@ -89,14 +228,15 @@ function RepoRow(props: {
             {props.repo().name}
           </Text>
           <If when={props.isRootRepo?.()}>
-            <View class="rounded bg-zinc-200/75 px-1 py-0.5 dark:bg-zinc-800">
+            <View class="shrink-0 rounded bg-zinc-200/75 px-1 py-0.5 dark:bg-zinc-800">
               <Text class="text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
                 根
               </Text>
             </View>
           </If>
+          <RepoBranchSyncBadges repo={props.repo} />
         </View>
-        {/* 副标题：当前 Git 分支 */}
+        {/* 副标题：当前 Git 分支 + 右侧工作区变更状态 */}
         <View class="flex-row items-center gap-1">
           <GitBranchIcon
             size={12}
@@ -118,6 +258,7 @@ function RepoRow(props: {
           >
             {props.repo().branch}
           </Text>
+          <RepoChangeBadges repo={props.repo} />
         </View>
       </View>
     </Button>
@@ -216,7 +357,7 @@ function ProjectGroup(props: {
                 onPress={() => {
                   void props.store.toggleProjectCollapsed(props.group().project.id);
                 }}
-                class="min-w-0 flex-1 flex-row items-center gap-1.5 rounded px-1 py-0.5"
+                class="min-w-0 flex-1 flex-row items-center gap-2.5 rounded px-1 py-0.5"
               >
                 <If
                   when={props.group().effectiveCollapsed}
@@ -234,7 +375,7 @@ function ProjectGroup(props: {
                 </If>
                 <Text
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-                  class="min-w-0 flex-1 text-[12px] font-semibold text-zinc-700 dark:text-zinc-200"
+                  class="min-w-0 flex-1 text-[13px] font-medium text-zinc-800 dark:text-zinc-100"
                 >
                   {props.group().project.name}
                 </Text>
@@ -354,15 +495,18 @@ function ProjectGroup(props: {
               />
             </If>
             <View class="min-w-0 flex-1 gap-0.5">
-              <Text
-                style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-                class="text-[13px] font-medium text-zinc-800 dark:text-zinc-100"
-                classList={{
-                  "font-semibold text-blue-600 dark:text-blue-400": isStandaloneSelected(),
-                }}
-              >
-                {props.group().project.name}
-              </Text>
+              <View class="flex-row items-center gap-1.5">
+                <Text
+                  style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
+                  class="min-w-0 flex-1 text-[13px] font-medium text-zinc-800 dark:text-zinc-100"
+                  classList={{
+                    "font-semibold text-blue-600 dark:text-blue-400": isStandaloneSelected(),
+                  }}
+                >
+                  {props.group().project.name}
+                </Text>
+                <RepoBranchSyncBadges repo={() => props.group().repos[0]} />
+              </View>
               <View class="flex-row items-center gap-1">
                 <GitBranchIcon
                   size={12}
@@ -385,6 +529,7 @@ function ProjectGroup(props: {
                 >
                   {props.group().repos[0]?.branch ?? ""}
                 </Text>
+                <RepoChangeBadges repo={() => props.group().repos[0]} />
               </View>
             </View>
           </Button>

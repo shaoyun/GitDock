@@ -6,6 +6,20 @@ export interface ProjectConfig {
   collapsed: boolean;
 }
 
+/** 侧边栏轻量状态监控获取的仓库分支同步与工作区变更摘要 */
+export interface RepoQuickStatus {
+  headOid: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  stagedCount: number;
+  unstagedCount: number;
+  untrackedCount: number;
+  conflictCount: number;
+  totalChangedFiles: number;
+  worktreeSignature: string;
+}
+
 /** 扫描得到的 Git 仓库信息 */
 export interface RepoInfo {
   id: string;
@@ -14,6 +28,7 @@ export interface RepoInfo {
   branch: string;
   isDetached: boolean;
   error?: string;
+  status?: RepoQuickStatus;
 }
 
 /** 单个项目分组的扫描状态 */

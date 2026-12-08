@@ -9,6 +9,7 @@ import {
   parseGitBranchesOutput,
   parseGitLogOutput,
   parseGitNumstatZ,
+  parseGitStatusPorcelainV2Z,
   parseGitStatusPorcelainZ,
   parseRefDecorations,
   suggestNextTagName,
@@ -1763,6 +1764,353 @@ test("历史顶部下拉可选择分支仅查看其提交记录且不 checkout",
     await app.press("id:history-scope-btn");
     await app.chooseMenuItem("当前分支");
     await app.waitFor("text:chore: main 上的提交", { timeout: 5000 });
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("parseGitStatusPorcelainV2Z 正确解析分支同步状态、工作区分类计数、重命名、冲突与游离 HEAD", () => {
+  expect(parseGitStatusPorcelainV2Z("")).toBeNull();
+  expect(parseGitStatusPorcelainV2Z("# branch.oid 1234567\0")).toBeNull();
+
+  const dirtyOut = [
+    "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+    "# branch.head idp-preview",
+    "# branch.upstream origin/idp-preview",
+    "# branch.ab +2 -3",
+    "1 .M N... 100644 100644 100644 111 111 src/a.ts",
+    "1 MM N... 100644 100644 100644 111 222 src/b.ts",
+    "2 R. N... 100644 100644 100644 111 111 R100 src/new.ts",
+    "src/old.ts",
+    "u UU N... 100644 100644 100644 100644 111 222 333 src/conflict.ts",
+    "? notes/todo.md",
+    "! dist/out.js",
+    "",
+  ].join("\0");
+
+  const parsed = parseGitStatusPorcelainV2Z(dirtyOut);
+  expect(parsed).not.toBeNull();
+  expect(parsed).toMatchObject({
+    branch: "idp-preview",
+    isDetached: false,
+    status: {
+      headOid: "0123456789abcdef0123456789abcdef01234567",
+      upstream: "origin/idp-preview",
+      ahead: 2,
+      behind: 3,
+      stagedCount: 2,
+      unstagedCount: 2,
+      untrackedCount: 1,
+      conflictCount: 1,
+      totalChangedFiles: 5,
+    },
+  });
+  expect(parsed!.status.worktreeSignature.length).toBe(8);
+
+  const stagedOnlyOut = [
+    "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+    "# branch.head idp-preview",
+    "# branch.upstream origin/idp-preview",
+    "# branch.ab +2 -3",
+    "1 M. N... 100644 100644 100644 111 222 src/a.ts",
+    "",
+  ].join("\0");
+  const unstagedOnlyOut = [
+    "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+    "# branch.head idp-preview",
+    "# branch.upstream origin/idp-preview",
+    "# branch.ab +2 -3",
+    "1 .M N... 100644 100644 100644 111 222 src/a.ts",
+    "",
+  ].join("\0");
+  expect(parseGitStatusPorcelainV2Z(stagedOnlyOut)!.status.worktreeSignature).not.toBe(
+    parseGitStatusPorcelainV2Z(unstagedOnlyOut)!.status.worktreeSignature,
+  );
+
+  const cleanOut = [
+    "# branch.oid 0123456789abcdef0123456789abcdef01234567",
+    "# branch.head main",
+    "# branch.upstream origin/main",
+    "# branch.ab +0 -0",
+    "",
+  ].join("\0");
+  expect(parseGitStatusPorcelainV2Z(cleanOut)).toEqual({
+    branch: "main",
+    isDetached: false,
+    status: {
+      headOid: "0123456789abcdef0123456789abcdef01234567",
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      stagedCount: 0,
+      unstagedCount: 0,
+      untrackedCount: 0,
+      conflictCount: 0,
+      totalChangedFiles: 0,
+      worktreeSignature: "",
+    },
+  });
+
+  const detachedOut = [
+    "# branch.oid abcdef1234567890abcdef1234567890abcdef12",
+    "# branch.head (detached)",
+    "",
+  ].join("\0");
+  expect(parseGitStatusPorcelainV2Z(detachedOut)).toMatchObject({
+    branch: "@abcdef1",
+    isDetached: true,
+  });
+
+  const initialOut = [
+    "# branch.oid (initial)",
+    "# branch.head feat/init",
+    "",
+  ].join("\0");
+  expect(parseGitStatusPorcelainV2Z(initialOut)).toMatchObject({
+    branch: "feat/init",
+    isDetached: false,
+    status: {
+      headOid: null,
+    },
+  });
+});
+
+test("侧边栏双位置显示分支同步与工作区变更状态，并支持定时轮询、静默同步、后台暂停与折叠跳过", async () => {
+  const sandboxRoot = `/tmp/gitdock-monitor-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const idpProject = path.join(sandboxRoot, "idp");
+  const serviceRepo = path.join(idpProject, "idp-service");
+  const cleanRepo = path.join(idpProject, "idp-clean");
+  const collapsedProject = path.join(sandboxRoot, "collapsed-group");
+  const hiddenRepo = path.join(collapsedProject, "hidden-repo");
+  const soloRepo = path.join(sandboxRoot, "solo-app");
+
+  const statusCommands: Array<{ repoPath: string; joined: string }> = [];
+  let serviceMutated = false;
+  let cleanHasUntracked = false;
+
+  try {
+    await createMockGitRepo(serviceRepo, "ref: refs/heads/idp-preview\n");
+    await createMockGitRepo(cleanRepo, "ref: refs/heads/main\n");
+    await createMockGitRepo(hiddenRepo, "ref: refs/heads/dev\n");
+    await createMockGitRepo(soloRepo, "ref: refs/heads/main\n");
+
+    const presetProjects = [
+      { id: "p_idp", name: "idp", path: idpProject, collapsed: false },
+      { id: "p_collapsed", name: "collapsed-group", path: collapsedProject, collapsed: true },
+      { id: "p_solo", name: "solo-app", path: soloRepo, collapsed: false },
+    ];
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      clock: {},
+      storage: {
+        "gitdock.projects.v1": JSON.stringify(presetProjects),
+      },
+      modules: {
+        process: {
+          run: (_cmd: string, args?: string[]) => {
+            const list = args ?? [];
+            const joined = list.join(" ");
+            const cIdx = list.indexOf("-C");
+            const repoPath = cIdx >= 0 ? (list[cIdx + 1] ?? "") : "";
+
+            if (joined.includes("status --porcelain=v2")) {
+              statusCommands.push({ repoPath, joined });
+              if (repoPath === serviceRepo) {
+                if (!serviceMutated) {
+                  return {
+                    code: 0,
+                    signal: null,
+                    stdout: [
+                      "# branch.oid 1111111111111111111111111111111111111111",
+                      "# branch.head idp-preview",
+                      "# branch.upstream origin/idp-preview",
+                      "# branch.ab +2 -3",
+                      "1 A. N... 100644 100644 100644 111 111 src/staged.ts",
+                      "1 .M N... 100644 100644 100644 111 111 src/m1.ts",
+                      "1 .M N... 100644 100644 100644 111 111 src/m2.ts",
+                      "u UU N... 100644 100644 100644 100644 111 222 333 src/conflict.ts",
+                      "? todo.md",
+                      "",
+                    ].join("\0"),
+                    stderr: "",
+                  };
+                }
+                return {
+                  code: 0,
+                  signal: null,
+                  stdout: [
+                    "# branch.oid 2222222222222222222222222222222222222222",
+                    "# branch.head feat/hotfix",
+                    "# branch.upstream origin/feat/hotfix",
+                    "# branch.ab +0 -0",
+                    "1 .M N... 100644 100644 100644 111 111 src/hotfix.ts",
+                    "",
+                  ].join("\0"),
+                  stderr: "",
+                };
+              }
+
+              if (repoPath === cleanRepo) {
+                const lines = [
+                  "# branch.oid 3333333333333333333333333333333333333333",
+                  "# branch.head main",
+                  "# branch.upstream origin/main",
+                  "# branch.ab +0 -0",
+                ];
+                if (cleanHasUntracked) {
+                  lines.push("? new-file.txt");
+                }
+                lines.push("");
+                return { code: 0, signal: null, stdout: lines.join("\0"), stderr: "" };
+              }
+
+              if (repoPath === hiddenRepo) {
+                return {
+                  code: 0,
+                  signal: null,
+                  stdout: [
+                    "# branch.oid 4444444444444444444444444444444444444444",
+                    "# branch.head dev",
+                    "# branch.upstream origin/dev",
+                    "# branch.ab +0 -1",
+                    "1 M. N... 100644 100644 100644 111 111 README.md",
+                    "",
+                  ].join("\0"),
+                  stderr: "",
+                };
+              }
+
+              if (repoPath === soloRepo) {
+                return {
+                  code: 0,
+                  signal: null,
+                  stdout: [
+                    "# branch.oid 5555555555555555555555555555555555555555",
+                    "# branch.head main",
+                    "# branch.upstream origin/main",
+                    "# branch.ab +1 -0",
+                    "1 .M N... 100644 100644 100644 111 111 index.ts",
+                    "",
+                  ].join("\0"),
+                  stderr: "",
+                };
+              }
+            }
+
+            if (repoPath === serviceRepo && joined.includes(" log ")) {
+              const hash = serviceMutated ? "2".repeat(40) : "1".repeat(40);
+              const subject = serviceMutated ? "fix: hotfix 提交" : "feat: 初始提交";
+              return {
+                code: 0,
+                signal: null,
+                stdout: `${hash}\x1f${hash.slice(0, 7)}\x1f\x1fshaoyun\x1fa@b.c\x1f2026-12-07T10:00:00+08:00\x1f1 hour ago\x1f\x1f${subject}\x1e`,
+                stderr: "",
+              };
+            }
+
+            if (repoPath === serviceRepo && joined.includes(" status --porcelain=v1 ")) {
+              if (!serviceMutated) {
+                return {
+                  code: 0,
+                  signal: null,
+                  stdout: "## idp-preview...origin/idp-preview [ahead 2, behind 3]\0 M src/m1.ts\0",
+                  stderr: "",
+                };
+              }
+              return {
+                code: 0,
+                signal: null,
+                stdout: "## feat/hotfix...origin/feat/hotfix\0 M src/hotfix.ts\0",
+                stderr: "",
+              };
+            }
+
+            if (repoPath === serviceRepo && joined.includes(" diff --numstat ")) {
+              return {
+                code: 0,
+                signal: null,
+                stdout: serviceMutated ? "5\t1\tsrc/hotfix.ts\0" : "2\t0\tsrc/m1.ts\0",
+                stderr: "",
+              };
+            }
+
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:repo-branch-sync-idp-service", { timeout: 8000 });
+    await app.waitFor("id:repo-changes-badge-idp-service", { timeout: 8000 });
+    await app.waitFor("id:repo-branch-ahead-solo-app", { timeout: 8000 });
+    await app.waitFor("id:repo-changes-unstaged-solo-app", { timeout: 8000 });
+
+    // 验证所有轻量状态检查均使用 --no-optional-locks 与 -unormal
+    expect(statusCommands.length).toBeGreaterThan(0);
+    expect(
+      statusCommands.every(
+        (c) => c.joined.includes("--no-optional-locks") && c.joined.includes("-unormal"),
+      ),
+    ).toBe(true);
+
+    // 验证双位置徽标内容与干净仓库零多余徽标
+    expect(app.shows("id:repo-branch-behind-idp-service")).toBe(true);
+    expect(app.shows("id:repo-branch-ahead-idp-service")).toBe(true);
+    expect(app.shows("id:repo-changes-conflict-idp-service")).toBe(true);
+    expect(app.shows("id:repo-changes-staged-idp-service")).toBe(true);
+    expect(app.shows("id:repo-changes-unstaged-idp-service")).toBe(true);
+    expect(app.shows("id:repo-changes-untracked-idp-service")).toBe(true);
+    expect(app.texts()).toContain("↓3");
+    expect(app.texts()).toContain("↑2");
+    expect(app.texts()).toContain("!1");
+    expect(app.texts()).toContain("?1");
+
+    expect(app.shows("id:repo-branch-sync-idp-clean")).toBe(false);
+    expect(app.shows("id:repo-changes-badge-idp-clean")).toBe(false);
+
+    // 折叠分组中的仓库不应被后台探测
+    expect(statusCommands.some((c) => c.repoPath === hiddenRepo)).toBe(false);
+
+    // 验证上方同步徽标与下方变更徽标的相对位置和侧边栏边界
+    const sidebarLayout = app.layout("id:sidebar-root")!;
+    const syncLayout = app.layout("id:repo-branch-sync-idp-service")!;
+    const changesLayout = app.layout("id:repo-changes-badge-idp-service")!;
+    expect(syncLayout.y).toBeLessThan(changesLayout.y);
+    expect(syncLayout.x + syncLayout.width).toBeLessThanOrEqual(
+      sidebarLayout.x + sidebarLayout.width + 1,
+    );
+    expect(changesLayout.x + changesLayout.width).toBeLessThanOrEqual(
+      sidebarLayout.x + sidebarLayout.width + 1,
+    );
+
+    // 选中 idp-service 后，推进定时轮询应捕获外部变更并静默同步右侧列表
+    await app.press("id:repo-item-idp-service");
+    await app.waitFor("text:m1.ts", { timeout: 5000 });
+
+    serviceMutated = true;
+    await app.clock!.runFor(21_000);
+    await app.waitFor("text:feat/hotfix", { timeout: 5000 });
+    await app.waitFor("id:repo-branch-sync-idp-service", { state: "gone", timeout: 5000 });
+    await app.waitFor("text:hotfix.ts", { timeout: 5000 });
+    expect(app.texts()).toContain("fix: hotfix 提交");
+
+    // 切入后台后不应继续定时执行 git status；回到前台后立即刷新
+    await app.setLifecycle("background");
+    const countInBackground = statusCommands.length;
+    await app.clock!.runFor(90_000);
+    expect(statusCommands.length).toBe(countInBackground);
+
+    cleanHasUntracked = true;
+    await app.setLifecycle("active");
+    await app.waitFor("id:repo-changes-untracked-idp-clean", { timeout: 5000 });
+
+    // 展开原本折叠的分组后应立即探测其仓库状态
+    await app.press("id:project-toggle-collapsed-group");
+    await app.waitFor("id:repo-branch-behind-hidden-repo", { timeout: 5000 });
+    expect(app.shows("id:repo-changes-staged-hidden-repo")).toBe(true);
   } finally {
     await removeDirRecursive(sandboxRoot);
   }

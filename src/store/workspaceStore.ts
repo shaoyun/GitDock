@@ -1,5 +1,6 @@
 import path from "path";
 import { batch, computed, signal } from "nsh";
+import { loadRepoQuickStatus, type ParsedRepoQuickStatus } from "../services/gitRepoService";
 import { scanProjectFolder } from "../services/gitScanner";
 import { expandHomePath } from "../services/macosBridge";
 import {
@@ -10,7 +11,13 @@ import {
   saveProjects,
   saveSidebarWidth,
 } from "../services/storage";
-import type { ProjectConfig, ProjectScanState, RepoInfo, SelectedRepo } from "../types";
+import type {
+  ProjectConfig,
+  ProjectScanState,
+  RepoInfo,
+  RepoQuickStatus,
+  SelectedRepo,
+} from "../types";
 
 export interface FilteredProjectGroup {
   project: ProjectConfig;
@@ -28,6 +35,47 @@ export interface AddProjectResult {
   error?: string;
 }
 
+export interface RepoStatusChangeEvent {
+  projectId: string;
+  repoPath: string;
+  hadPreviousStatus: boolean;
+  branchOrHeadChanged: boolean;
+  worktreeChanged: boolean;
+}
+
+function isSameQuickStatus(
+  a: RepoQuickStatus | undefined,
+  b: RepoQuickStatus | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.headOid === b.headOid &&
+    a.upstream === b.upstream &&
+    a.ahead === b.ahead &&
+    a.behind === b.behind &&
+    a.stagedCount === b.stagedCount &&
+    a.unstagedCount === b.unstagedCount &&
+    a.untrackedCount === b.untrackedCount &&
+    a.conflictCount === b.conflictCount &&
+    a.totalChangedFiles === b.totalChangedFiles &&
+    a.worktreeSignature === b.worktreeSignature
+  );
+}
+
+function resolveUpdatedBranch(prev: RepoInfo, parsed: ParsedRepoQuickStatus): string {
+  if (
+    parsed.isDetached &&
+    prev.isDetached &&
+    (prev.status
+      ? prev.status.headOid === parsed.status.headOid
+      : Boolean(prev.branch && !prev.branch.startsWith("@") && prev.branch !== "HEAD"))
+  ) {
+    return prev.branch;
+  }
+  return parsed.branch;
+}
+
 export function createWorkspaceStore() {
   const projects = signal<ProjectConfig[]>([]);
   const scanStates = signal<Record<string, ProjectScanState>>({});
@@ -36,6 +84,7 @@ export function createWorkspaceStore() {
   const sidebarWidth = signal<number>(DEFAULT_SIDEBAR_WIDTH);
   const addDialogOpen = signal(false);
   const isRefreshingAll = signal(false);
+  const statusRefreshNonce = signal(0);
 
   const setProjectScanState = (projectId: string, next: ProjectScanState) => {
     scanStates.update((prev) => ({
@@ -60,11 +109,25 @@ export function createWorkspaceStore() {
       const repos = await scanProjectFolder(project.path);
       // 扫描完成时确认该项目尚未被移除
       if (!projects().some((p) => p.id === projectId)) return;
-      setProjectScanState(projectId, {
-        repos,
-        loading: false,
-        error: null,
-        lastScannedAt: Date.now(),
+      const latestPrev = scanStates()[projectId];
+      const prevStatusByPath = new Map<string, RepoQuickStatus>();
+      for (const r of latestPrev?.repos ?? []) {
+        if (r.status) {
+          prevStatusByPath.set(r.path, r.status);
+        }
+      }
+      const mergedRepos = repos.map((repo) => {
+        const prevStatus = prevStatusByPath.get(repo.path);
+        return prevStatus ? { ...repo, status: prevStatus } : repo;
+      });
+      batch(() => {
+        setProjectScanState(projectId, {
+          repos: mergedRepos,
+          loading: false,
+          error: null,
+          lastScannedAt: Date.now(),
+        });
+        statusRefreshNonce.update((n) => n + 1);
       });
     } catch (err) {
       if (!projects().some((p) => p.id === projectId)) return;
@@ -185,6 +248,82 @@ export function createWorkspaceStore() {
     void saveSidebarWidth(clamped);
   };
 
+  const applyRepoStatuses = (
+    updates: ReadonlyMap<string, ParsedRepoQuickStatus>,
+  ): RepoStatusChangeEvent[] => {
+    if (updates.size === 0) return [];
+
+    const prevStates = scanStates();
+    let anyProjectChanged = false;
+    const nextStates: Record<string, ProjectScanState> = {};
+    const events: RepoStatusChangeEvent[] = [];
+
+    for (const [projectId, state] of Object.entries(prevStates)) {
+      let projectReposChanged = false;
+      const nextRepos = state.repos.map((repo) => {
+        const parsed = updates.get(repo.path);
+        if (!parsed) return repo;
+
+        const nextBranch = resolveUpdatedBranch(repo, parsed);
+        const branchChanged = nextBranch !== repo.branch || parsed.isDetached !== repo.isDetached;
+        const statusChanged = !isSameQuickStatus(repo.status, parsed.status);
+
+        if (!branchChanged && !statusChanged) {
+          return repo;
+        }
+
+        projectReposChanged = true;
+        const prevStatus = repo.status;
+        const branchOrHeadChanged =
+          branchChanged ||
+          !prevStatus ||
+          prevStatus.headOid !== parsed.status.headOid ||
+          prevStatus.upstream !== parsed.status.upstream ||
+          prevStatus.ahead !== parsed.status.ahead ||
+          prevStatus.behind !== parsed.status.behind;
+        const worktreeChanged =
+          !prevStatus || prevStatus.worktreeSignature !== parsed.status.worktreeSignature;
+
+        events.push({
+          projectId,
+          repoPath: repo.path,
+          hadPreviousStatus: Boolean(prevStatus),
+          branchOrHeadChanged,
+          worktreeChanged,
+        });
+
+        return {
+          ...repo,
+          branch: nextBranch,
+          isDetached: parsed.isDetached,
+          status: parsed.status,
+        };
+      });
+
+      if (projectReposChanged) {
+        anyProjectChanged = true;
+        nextStates[projectId] = {
+          ...state,
+          repos: nextRepos,
+        };
+      } else {
+        nextStates[projectId] = state;
+      }
+    }
+
+    if (anyProjectChanged) {
+      scanStates.set(nextStates);
+    }
+
+    return events;
+  };
+
+  const refreshRepoStatus = async (repoPath: string): Promise<RepoStatusChangeEvent[]> => {
+    const parsed = await loadRepoQuickStatus(repoPath);
+    if (!parsed) return [];
+    return applyRepoStatuses(new Map([[repoPath, parsed]]));
+  };
+
   const filteredProjects = computed<FilteredProjectGroup[]>(() => {
     const query = searchQuery().trim().toLowerCase();
     const states = scanStates();
@@ -266,6 +405,7 @@ export function createWorkspaceStore() {
     sidebarWidth,
     addDialogOpen,
     isRefreshingAll,
+    statusRefreshNonce,
     filteredProjects,
     totalRepoCount,
     selectedRepoDetail,
@@ -275,6 +415,8 @@ export function createWorkspaceStore() {
     toggleProjectCollapsed,
     refreshProject,
     refreshAll,
+    applyRepoStatuses,
+    refreshRepoStatus,
     selectRepo,
     updateSidebarWidth,
   };

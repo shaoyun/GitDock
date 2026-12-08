@@ -11,6 +11,7 @@ import type {
   GitFileChange,
   GitFileChangeKind,
   GitRefBadge,
+  RepoQuickStatus,
 } from "../types";
 
 const MAX_UNTRACKED_STAT_BYTES = 2 * 1024 * 1024;
@@ -1454,4 +1455,204 @@ export async function pushTagToRemote(
     );
   }
   return `已推送到 ${remote}`;
+}
+
+export interface ParsedRepoQuickStatus {
+  branch: string;
+  isDetached: boolean;
+  status: RepoQuickStatus;
+}
+
+function hashWorktreeEntries(entries: string[]): string {
+  if (entries.length === 0) return "";
+  let hash = 0x811c9dc5;
+  for (const entry of entries) {
+    for (let i = 0; i < entry.length; i++) {
+      hash ^= entry.charCodeAt(i);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    hash ^= 0;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/**
+ * 解析 `git status --porcelain=v2 --branch -unormal -z` 输出。
+ * 若输出中未包含 `# branch.head ` 头部（例如 mock 或异常空输出），返回 `null` 避免覆盖现有分支信息。
+ */
+export function parseGitStatusPorcelainV2Z(stdout: string): ParsedRepoQuickStatus | null {
+  if (!stdout) return null;
+
+  const tokens = stdout.split("\0");
+  let sawBranchHead = false;
+  let headOid: string | null = null;
+  let rawHead = "";
+  let upstream: string | null = null;
+  let ahead = 0;
+  let behind = 0;
+  let stagedCount = 0;
+  let unstagedCount = 0;
+  let untrackedCount = 0;
+  let conflictCount = 0;
+  let totalChangedFiles = 0;
+  const sigParts: string[] = [];
+
+  let i = 0;
+  while (i < tokens.length) {
+    const entry = tokens[i];
+    i += 1;
+    if (!entry) continue;
+
+    if (entry.startsWith("# ")) {
+      if (entry.startsWith("# branch.oid ")) {
+        const val = entry.slice("# branch.oid ".length).trim();
+        headOid = !val || val === "(initial)" ? null : val;
+      } else if (entry.startsWith("# branch.head ")) {
+        sawBranchHead = true;
+        rawHead = entry.slice("# branch.head ".length).trim();
+      } else if (entry.startsWith("# branch.upstream ")) {
+        const val = entry.slice("# branch.upstream ".length).trim();
+        upstream = val || null;
+      } else if (entry.startsWith("# branch.ab ")) {
+        const val = entry.slice("# branch.ab ".length).trim();
+        const match = /^\+(\d+)\s+-(\d+)$/.exec(val);
+        if (match) {
+          ahead = Number.parseInt(match[1], 10) || 0;
+          behind = Number.parseInt(match[2], 10) || 0;
+        }
+      }
+      continue;
+    }
+
+    if (entry.startsWith("1 ")) {
+      sigParts.push(entry);
+      const x = entry[2] ?? ".";
+      const y = entry[3] ?? ".";
+      if (x !== ".") stagedCount += 1;
+      if (y !== ".") unstagedCount += 1;
+      totalChangedFiles += 1;
+      continue;
+    }
+
+    if (entry.startsWith("2 ")) {
+      const origPath = tokens[i] ?? "";
+      i += 1;
+      sigParts.push(entry, origPath);
+      const x = entry[2] ?? ".";
+      const y = entry[3] ?? ".";
+      if (x !== ".") stagedCount += 1;
+      if (y !== ".") unstagedCount += 1;
+      totalChangedFiles += 1;
+      continue;
+    }
+
+    if (entry.startsWith("u ")) {
+      sigParts.push(entry);
+      conflictCount += 1;
+      totalChangedFiles += 1;
+      continue;
+    }
+
+    if (entry.startsWith("? ")) {
+      sigParts.push(entry);
+      untrackedCount += 1;
+      totalChangedFiles += 1;
+      continue;
+    }
+
+    if (entry.startsWith("! ")) {
+      continue;
+    }
+  }
+
+  if (!sawBranchHead) {
+    return null;
+  }
+
+  const isDetached = rawHead === "(detached)";
+  const branch = isDetached
+    ? headOid
+      ? `@${headOid.slice(0, 7)}`
+      : "HEAD"
+    : rawHead || "HEAD";
+
+  return {
+    branch,
+    isDetached,
+    status: {
+      headOid,
+      upstream,
+      ahead,
+      behind,
+      stagedCount,
+      unstagedCount,
+      untrackedCount,
+      conflictCount,
+      totalChangedFiles,
+      worktreeSignature: hashWorktreeEntries(sigParts),
+    },
+  };
+}
+
+/**
+ * 轻量读取仓库的分支同步与工作区变更摘要（不加 index 锁、不展开未跟踪目录、不计算行级 diff）。
+ */
+export async function loadRepoQuickStatus(
+  repoPath: string,
+  timeoutMs = 5_000,
+): Promise<ParsedRepoQuickStatus | null> {
+  try {
+    const res = await process.run(
+      "git",
+      [
+        "--no-optional-locks",
+        "-c",
+        "core.quotepath=false",
+        "-C",
+        repoPath,
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-unormal",
+        "-z",
+      ],
+      { timeoutMs },
+    );
+    if ((res.code ?? -1) !== 0) {
+      return null;
+    }
+    return parseGitStatusPorcelainV2Z(res.stdout ?? "");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 后台静默同步远端引用（不拉取 tag、不递归子模块、不加可选锁），失败或超时静默返回 false。
+ */
+export async function fetchRepoRemotesSilent(
+  repoPath: string,
+  timeoutMs = 15_000,
+): Promise<boolean> {
+  try {
+    const res = await process.run(
+      "git",
+      [
+        "--no-optional-locks",
+        "-c",
+        "core.quotepath=false",
+        "-C",
+        repoPath,
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-recurse-submodules",
+      ],
+      { timeoutMs },
+    );
+    return (res.code ?? -1) === 0;
+  } catch {
+    return false;
+  }
 }

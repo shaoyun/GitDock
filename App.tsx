@@ -1,4 +1,4 @@
-import { mount, View } from "nsh";
+import { cleanup, mount, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup, Scrollbar } from "nsh/base";
 import { isAvailable, Menu, Window } from "nsh/desktop";
 import "./assets/fonts/GoogleSans-Regular.ttf";
@@ -12,6 +12,7 @@ import { DiffPreviewDialog } from "./src/components/DiffPreviewDialog";
 import { GitChangesPane } from "./src/components/GitChangesPane";
 import { GitHistoryPane } from "./src/components/GitHistoryPane";
 import { Sidebar } from "./src/components/Sidebar";
+import { createRepoMonitor } from "./src/services/repoMonitor";
 import {
   MAX_CHANGES_WIDTH,
   MAX_SIDEBAR_WIDTH,
@@ -24,6 +25,8 @@ import { createWorkspaceStore } from "./src/store/workspaceStore";
 function WorkspaceShell() {
   const store = createWorkspaceStore();
   const detailStore = createRepoDetailStore(store);
+  const repoMonitor = createRepoMonitor(store, detailStore);
+  cleanup(() => repoMonitor.dispose());
   void store.init();
   void detailStore.initLayout();
 
