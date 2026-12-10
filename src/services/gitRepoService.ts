@@ -2,6 +2,8 @@ import fs from "fs/promises";
 import path from "path";
 import process from "process";
 import type {
+  DiffImageSide,
+  FileDiffPayload,
   GitBranchesResult,
   GitBranchItem,
   GitChangesSummary,
@@ -11,11 +13,80 @@ import type {
   GitFileChange,
   GitFileChangeKind,
   GitRefBadge,
+  ImageDiffPreviewData,
   RepoQuickStatus,
 } from "../types";
 
 const MAX_UNTRACKED_STAT_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_PREVIEW_BYTES = 20 * 1024 * 1024;
 const MAX_DIFF_PREVIEW_LINES = 500;
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".heic": "image/heic",
+  ".heif": "image/heif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".avif": "image/avif",
+  ".apng": "image/apng",
+};
+
+/**
+ * 根据文件路径后缀判断是否为支持预览的图片，并返回对应的 MIME 类型；非图片返回 null。
+ */
+export function getImageMimeType(filePath: string): string | null {
+  const lastSlash = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
+  const fileName = lastSlash === -1 ? filePath : filePath.slice(lastSlash + 1);
+  const dotIdx = fileName.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === fileName.length - 1) return null;
+  const ext = fileName.slice(dotIdx).toLowerCase();
+  return IMAGE_MIME_BY_EXT[ext] ?? null;
+}
+
+/**
+ * 判断文件路径是否为支持预览的图片格式。
+ */
+export function isImageFilePath(filePath: string): boolean {
+  return getImageMimeType(filePath) !== null;
+}
+
+/**
+ * 将字节数格式化为易读的文件体积字符串（B / KB / MB）。
+ */
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * 格式化前后两次文件体积的变化量；任一侧缺失时返回 null。
+ */
+export function formatByteSizeDelta(
+  beforeBytes: number | null,
+  afterBytes: number | null,
+): string | null {
+  if (
+    beforeBytes === null ||
+    afterBytes === null ||
+    !Number.isFinite(beforeBytes) ||
+    !Number.isFinite(afterBytes)
+  ) {
+    return null;
+  }
+  const diff = afterBytes - beforeBytes;
+  if (diff === 0) return "体积不变";
+  const sign = diff > 0 ? "+" : "-";
+  return `${sign}${formatByteSize(Math.abs(diff))}`;
+}
 
 const OPENSSH_PQ_WARNING_PATTERNS = [
   /^\*\*\s*WARNING:\s*connection is not using a post-quantum/i,
@@ -554,7 +625,12 @@ async function countUntrackedFileLines(
   try {
     const st = await fs.stat(fullPath);
     if (!st.isFile() || st.size > MAX_UNTRACKED_STAT_BYTES) {
-      return { added: null, deleted: null, isBinary: false };
+      const mime = getImageMimeType(relativePath);
+      return {
+        added: null,
+        deleted: null,
+        isBinary: Boolean(mime && mime !== "image/svg+xml"),
+      };
     }
     if (st.size === 0) {
       return { added: 0, deleted: 0, isBinary: false };
@@ -684,13 +760,141 @@ function truncateDiffOutput(rawStdout: string): string {
   return rawStdout.trim() || "(无文本差异)";
 }
 
-/**
- * 读取指定变更文件的 Diff 文本预览内容。
- */
-export async function loadFileDiff(
+async function getImageTempDir(): Promise<string> {
+  if (process.dataDir) {
+    const dir = path.join(process.dataDir, "image-preview-tmp");
+    try {
+      await fs.mkdir(dir, { recursive: true });
+      return dir;
+    } catch {
+      // 回退到 /tmp
+    }
+  }
+  return "/tmp";
+}
+
+function createBlobUrlFromBytes(bytes: Uint8Array, mimeType: string): string {
+  const blob = new Blob([bytes as unknown as BufferSource], { type: mimeType });
+  return URL.createObjectURL(blob);
+}
+
+async function readWorktreeImageSide(
   repoPath: string,
-  change: GitFileChange,
-): Promise<string> {
+  relativePath: string,
+  mimeType: string,
+): Promise<DiffImageSide | null> {
+  const fullPath = path.join(repoPath, relativePath);
+  try {
+    const st = await fs.stat(fullPath);
+    if (!st.isFile()) return null;
+    if (st.size === 0) {
+      return { url: null, byteSize: 0, error: "图片文件为空（0 B）" };
+    }
+    if (st.size > MAX_IMAGE_PREVIEW_BYTES) {
+      return {
+        url: null,
+        byteSize: st.size,
+        error: `图片过大（${formatByteSize(st.size)}），超过 20 MB 预览上限`,
+      };
+    }
+    const bytes = await fs.readFile(fullPath);
+    if (bytes.byteLength === 0) {
+      return { url: null, byteSize: 0, error: "图片文件为空（0 B）" };
+    }
+    return {
+      url: createBlobUrlFromBytes(bytes, mimeType),
+      byteSize: bytes.byteLength,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readGitBlobImageSide(
+  repoPath: string,
+  spec: string,
+  mimeType: string,
+): Promise<DiffImageSide | null> {
+  const revRes = await execGit(repoPath, ["rev-parse", "--verify", "--quiet", spec]);
+  const oid = revRes.stdout.trim();
+  if (revRes.code !== 0 || !oid) {
+    return null;
+  }
+
+  const [typeRes, sizeRes, gitDirRes] = await Promise.all([
+    execGit(repoPath, ["cat-file", "-t", oid]),
+    execGit(repoPath, ["cat-file", "-s", oid]),
+    execGit(repoPath, ["rev-parse", "--absolute-git-dir"]),
+  ]);
+
+  if (typeRes.code !== 0 || typeRes.stdout.trim() !== "blob") {
+    return null;
+  }
+
+  const byteSize = Number.parseInt(sizeRes.stdout.trim(), 10);
+  if (!Number.isFinite(byteSize)) {
+    return { url: null, byteSize: null, error: "无法读取 Git 图片对象大小" };
+  }
+  if (byteSize === 0) {
+    return { url: null, byteSize: 0, error: "图片文件为空（0 B）" };
+  }
+  if (byteSize > MAX_IMAGE_PREVIEW_BYTES) {
+    return {
+      url: null,
+      byteSize,
+      error: `图片过大（${formatByteSize(byteSize)}），超过 20 MB 预览上限`,
+    };
+  }
+
+  const rawGitDir = gitDirRes.stdout.trim();
+  const gitDir = rawGitDir
+    ? path.isAbsolute(rawGitDir)
+      ? rawGitDir
+      : path.resolve(repoPath, rawGitDir)
+    : path.join(repoPath, ".git");
+
+  const tempDir = await getImageTempDir();
+  const unpackRes = await process.run(
+    "git",
+    ["--git-dir", gitDir, "unpack-file", oid],
+    { cwd: tempDir, timeoutMs: 15_000 },
+  );
+
+  const fileName = unpackRes.stdout.trim();
+  if (unpackRes.code !== 0 || !fileName) {
+    return { url: null, byteSize, error: "无法从 Git 仓库提取图片数据" };
+  }
+
+  const unpackedPath = path.isAbsolute(fileName) ? fileName : path.join(tempDir, fileName);
+  try {
+    const bytes = await fs.readFile(unpackedPath);
+    if (bytes.byteLength === 0) {
+      return { url: null, byteSize: 0, error: "图片文件为空（0 B）" };
+    }
+    return {
+      url: createBlobUrlFromBytes(bytes, mimeType),
+      byteSize: bytes.byteLength,
+    };
+  } catch {
+    return { url: null, byteSize, error: "无法从 Git 仓库提取图片数据" };
+  } finally {
+    await fs.unlink(unpackedPath).catch(() => {});
+  }
+}
+
+async function readFirstAvailableGitBlobImageSide(
+  repoPath: string,
+  specs: string[],
+  mimeType: string,
+): Promise<DiffImageSide | null> {
+  for (const spec of specs) {
+    const result = await readGitBlobImageSide(repoPath, spec, mimeType);
+    if (result) return result;
+  }
+  return null;
+}
+
+async function loadTextFileDiff(repoPath: string, change: GitFileChange): Promise<string> {
   if (change.isBinary) {
     return "二进制文件，不支持文本 Diff 预览。";
   }
@@ -724,10 +928,7 @@ export async function loadFileDiff(
   return truncateDiffOutput(res.stdout);
 }
 
-/**
- * 读取历史提交中单个文件的 Diff 对比内容。
- */
-export async function loadCommitFileDiff(
+async function loadTextCommitFileDiff(
   repoPath: string,
   hash: string,
   file: GitCommitFileStat,
@@ -751,6 +952,127 @@ export async function loadCommitFileDiff(
   }
 
   return truncateDiffOutput(res.stdout);
+}
+
+/**
+ * 读取指定变更文件的 Diff 或图片对比预览内容。
+ */
+export async function loadFileDiff(
+  repoPath: string,
+  change: GitFileChange,
+): Promise<FileDiffPayload> {
+  const afterMime = getImageMimeType(change.path);
+  const beforeMime = getImageMimeType(change.origPath ?? change.path);
+  const mimeType = afterMime ?? beforeMime;
+
+  if (mimeType) {
+    const isSvg = mimeType === "image/svg+xml";
+    const resolvedBeforeMime = beforeMime ?? mimeType;
+    const resolvedAfterMime = afterMime ?? mimeType;
+
+    const loadBefore = async (): Promise<DiffImageSide | null> => {
+      if (change.section === "untracked") {
+        return null;
+      }
+      if (change.section === "staged") {
+        if (change.kind === "added") return null;
+        return readGitBlobImageSide(
+          repoPath,
+          `HEAD:${change.origPath ?? change.path}`,
+          resolvedBeforeMime,
+        );
+      }
+      if (change.kind === "conflict") {
+        return readFirstAvailableGitBlobImageSide(
+          repoPath,
+          [`:2:${change.path}`, `:1:${change.path}`, `HEAD:${change.path}`],
+          resolvedBeforeMime,
+        );
+      }
+      return readGitBlobImageSide(
+        repoPath,
+        `:0:${change.origPath ?? change.path}`,
+        resolvedBeforeMime,
+      );
+    };
+
+    const loadAfter = async (): Promise<DiffImageSide | null> => {
+      if (change.kind === "deleted") return null;
+      if (change.section === "staged") {
+        return readGitBlobImageSide(repoPath, `:0:${change.path}`, resolvedAfterMime);
+      }
+      return readWorktreeImageSide(repoPath, change.path, resolvedAfterMime);
+    };
+
+    const [before, after, textDiff] = await Promise.all([
+      loadBefore(),
+      loadAfter(),
+      isSvg && !change.isBinary ? loadTextFileDiff(repoPath, change).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+
+    const image: ImageDiffPreviewData = {
+      mimeType,
+      isSvg,
+      before,
+      after,
+      textDiff,
+    };
+    return { kind: "image", image };
+  }
+
+  return {
+    kind: "text",
+    content: await loadTextFileDiff(repoPath, change),
+  };
+}
+
+/**
+ * 读取历史提交中单个文件的 Diff 或图片对比内容。
+ */
+export async function loadCommitFileDiff(
+  repoPath: string,
+  hash: string,
+  file: GitCommitFileStat,
+): Promise<FileDiffPayload> {
+  const afterMime = getImageMimeType(file.path);
+  const beforeMime = getImageMimeType(file.origPath ?? file.path);
+  const mimeType = afterMime ?? beforeMime;
+
+  if (mimeType) {
+    const isSvg = mimeType === "image/svg+xml";
+    const resolvedBeforeMime = beforeMime ?? mimeType;
+    const resolvedAfterMime = afterMime ?? mimeType;
+
+    const [before, after, textDiff] = await Promise.all([
+      file.status === "A"
+        ? Promise.resolve(null)
+        : readGitBlobImageSide(
+            repoPath,
+            `${hash}^1:${file.origPath ?? file.path}`,
+            resolvedBeforeMime,
+          ),
+      file.status === "D"
+        ? Promise.resolve(null)
+        : readGitBlobImageSide(repoPath, `${hash}:${file.path}`, resolvedAfterMime),
+      isSvg && !file.isBinary
+        ? loadTextCommitFileDiff(repoPath, hash, file).catch(() => undefined)
+        : Promise.resolve(undefined),
+    ]);
+
+    const image: ImageDiffPreviewData = {
+      mimeType,
+      isSvg,
+      before,
+      after,
+      textDiff,
+    };
+    return { kind: "image", image };
+  }
+
+  return {
+    kind: "text",
+    content: await loadTextCommitFileDiff(repoPath, hash, file),
+  };
 }
 
 export async function stageFile(repoPath: string, filePath: string): Promise<void> {

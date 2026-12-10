@@ -2,6 +2,7 @@ import { signal, Scroll, Text, View } from "nsh";
 import { AlertDialog, Button, Input } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { buildCompactChangeTree, type ChangeDirNode } from "../services/changeTree";
+import { isImageFilePath } from "../services/gitRepoService";
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
 import type { GitFileChange } from "../types";
@@ -133,7 +134,15 @@ function ChangeRow(props: {
             </View>
           }
         >
-          <Text class="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">二进制</Text>
+          <Text
+            class="shrink-0 text-[10px]"
+            classList={{
+              "font-medium text-sky-600 dark:text-sky-400": isImageFilePath(props.change().path),
+              "text-zinc-500 dark:text-zinc-400": !isImageFilePath(props.change().path),
+            }}
+          >
+            {isImageFilePath(props.change().path) ? "图片" : "二进制"}
+          </Text>
         </If>
       </Button>
 

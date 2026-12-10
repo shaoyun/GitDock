@@ -155,3 +155,24 @@ export interface CommitActionDialogTarget {
   repoName: string;
   commit: GitCommitItem;
 }
+
+/** 图片对比中单侧（变更前或变更后）的预览数据 */
+export interface DiffImageSide {
+  url: string | null;
+  byteSize: number | null;
+  error?: string;
+}
+
+/** 图片变更对比预览数据 */
+export interface ImageDiffPreviewData {
+  mimeType: string;
+  isSvg: boolean;
+  before: DiffImageSide | null;
+  after: DiffImageSide | null;
+  textDiff?: string;
+}
+
+/** 文件 Diff 加载结果（文本 Diff 或图片对比预览） */
+export type FileDiffPayload =
+  | { kind: "text"; content: string }
+  | { kind: "image"; image: ImageDiffPreviewData };

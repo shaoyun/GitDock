@@ -5,6 +5,11 @@ import { buildCompactChangeTree } from "./src/services/changeTree";
 import { buildCommitGraphLayout } from "./src/services/gitGraphLayout";
 import {
   cleanGitOutput,
+  formatByteSize,
+  formatByteSizeDelta,
+  getImageMimeType,
+  isImageFilePath,
+  loadFileDiff,
   parseCommitFilesOutput,
   parseGitBranchesOutput,
   parseGitLogOutput,
@@ -2111,6 +2116,480 @@ test("侧边栏双位置显示分支同步与工作区变更状态，并支持�
     await app.press("id:project-toggle-collapsed-group");
     await app.waitFor("id:repo-branch-behind-hidden-repo", { timeout: 5000 });
     expect(app.shows("id:repo-changes-staged-hidden-repo")).toBe(true);
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (let b = 0; b < 8; b++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function adler32(bytes: Uint8Array): number {
+  let a = 1;
+  let b = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    a = (a + bytes[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+
+function makePngChunk(type: string, data: Uint8Array): Uint8Array {
+  const chunk = new Uint8Array(4 + 4 + data.length + 4);
+  const view = new DataView(chunk.buffer);
+  view.setUint32(0, data.length, false);
+  for (let i = 0; i < 4; i++) {
+    chunk[4 + i] = type.charCodeAt(i);
+  }
+  chunk.set(data, 8);
+  const crcInput = chunk.subarray(4, 8 + data.length);
+  view.setUint32(8 + data.length, crc32(crcInput), false);
+  return chunk;
+}
+
+/** 生成指定尺寸与 RGBA 颜色的合法最小 PNG 字节数组，用于测试真实解码与尺寸识别 */
+function createTestPngBytes(
+  width: number,
+  height: number,
+  rgba: [number, number, number, number],
+): Uint8Array {
+  const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  const ihdr = new Uint8Array(13);
+  const ihdrView = new DataView(ihdr.buffer);
+  ihdrView.setUint32(0, width, false);
+  ihdrView.setUint32(4, height, false);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const rowStride = 1 + width * 4;
+  const raw = new Uint8Array(rowStride * height);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * rowStride;
+    raw[rowStart] = 0; // filter type 0
+    for (let x = 0; x < width; x++) {
+      const px = rowStart + 1 + x * 4;
+      raw[px] = rgba[0];
+      raw[px + 1] = rgba[1];
+      raw[px + 2] = rgba[2];
+      raw[px + 3] = rgba[3];
+    }
+  }
+
+  // zlib stored block（zlib header 2B + block header 5B + raw + adler32 4B）
+  const zlibData = new Uint8Array(2 + 5 + raw.length + 4);
+  zlibData[0] = 0x78;
+  zlibData[1] = 0x01;
+  zlibData[2] = 0x01; // final stored block
+  const len = raw.length;
+  zlibData[3] = len & 0xff;
+  zlibData[4] = (len >>> 8) & 0xff;
+  const nlen = (~len) & 0xffff;
+  zlibData[5] = nlen & 0xff;
+  zlibData[6] = (nlen >>> 8) & 0xff;
+  zlibData.set(raw, 7);
+  const adler = adler32(raw);
+  new DataView(zlibData.buffer).setUint32(7 + raw.length, adler, false);
+
+  const ihdrChunk = makePngChunk("IHDR", ihdr);
+  const idatChunk = makePngChunk("IDAT", zlibData);
+  const iendChunk = makePngChunk("IEND", new Uint8Array(0));
+
+  const out = new Uint8Array(
+    signature.length + ihdrChunk.length + idatChunk.length + iendChunk.length,
+  );
+  let offset = 0;
+  for (const part of [signature, ihdrChunk, idatChunk, iendChunk]) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+test("图片格式识别、体积格式化与体积变化计算工具正确工作", () => {
+  expect(getImageMimeType("assets/logo.png")).toBe("image/png");
+  expect(getImageMimeType("docs/PREVIEW.JPG")).toBe("image/jpeg");
+  expect(getImageMimeType("photo.jpeg")).toBe("image/jpeg");
+  expect(getImageMimeType("icons/app.svg")).toBe("image/svg+xml");
+  expect(getImageMimeType("anim/spin.webp")).toBe("image/webp");
+  expect(getImageMimeType("anim/loader.gif")).toBe("image/gif");
+  expect(getImageMimeType("photo/img.heic")).toBe("image/heic");
+  expect(getImageMimeType("img/a.avif")).toBe("image/avif");
+  expect(getImageMimeType("src/App.tsx")).toBeNull();
+  expect(getImageMimeType("v1.0/readme")).toBeNull();
+  expect(getImageMimeType("noext.")).toBeNull();
+  expect(getImageMimeType(".gitignore")).toBeNull();
+
+  expect(isImageFilePath("assets/logo.PNG")).toBe(true);
+  expect(isImageFilePath("data/model.bin")).toBe(false);
+
+  expect(formatByteSize(512)).toBe("512 B");
+  expect(formatByteSize(2048)).toBe("2.0 KB");
+  expect(formatByteSize(1.5 * 1024 * 1024)).toBe("1.50 MB");
+
+  expect(formatByteSizeDelta(1024, 3072)).toBe("+2.0 KB");
+  expect(formatByteSizeDelta(4096, 2048)).toBe("-2.0 KB");
+  expect(formatByteSizeDelta(100, 100)).toBe("体积不变");
+  expect(formatByteSizeDelta(null, 100)).toBeNull();
+});
+
+test("loadFileDiff 对未跟踪图片、空图片及非图片二进制文件返回正确结构", async () => {
+  const sandboxRoot = `/tmp/gitdock-imgsvc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "img-repo");
+  const urlsToRevoke: string[] = [];
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+    await fs.mkdir(path.join(repoDir, "assets"), { recursive: true });
+
+    const pngBytes = createTestPngBytes(4, 4, [255, 0, 0, 255]);
+    const svgContent = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#2563EB"/></svg>\n';
+    await fs.writeFile(path.join(repoDir, "assets", "untracked.png"), pngBytes);
+    await fs.writeFile(path.join(repoDir, "assets", "empty.png"), new Uint8Array(0));
+    await fs.writeFile(path.join(repoDir, "assets", "new.svg"), svgContent);
+
+    const pngPayload = await loadFileDiff(repoDir, {
+      id: "untracked:assets/untracked.png",
+      path: "assets/untracked.png",
+      section: "untracked",
+      kind: "untracked",
+      code: "U",
+      added: null,
+      deleted: 0,
+      isBinary: true,
+    });
+    expect(pngPayload.kind).toBe("image");
+    if (pngPayload.kind === "image") {
+      if (pngPayload.image.after?.url) urlsToRevoke.push(pngPayload.image.after.url);
+      expect(pngPayload.image.mimeType).toBe("image/png");
+      expect(pngPayload.image.isSvg).toBe(false);
+      expect(pngPayload.image.before).toBeNull();
+      expect(pngPayload.image.after?.url?.startsWith("blob:")).toBe(true);
+      expect(pngPayload.image.after?.byteSize).toBe(pngBytes.byteLength);
+    }
+
+    const emptyPayload = await loadFileDiff(repoDir, {
+      id: "untracked:assets/empty.png",
+      path: "assets/empty.png",
+      section: "untracked",
+      kind: "untracked",
+      code: "U",
+      added: 0,
+      deleted: 0,
+      isBinary: false,
+    });
+    expect(emptyPayload.kind).toBe("image");
+    if (emptyPayload.kind === "image") {
+      expect(emptyPayload.image.after?.url).toBeNull();
+      expect(emptyPayload.image.after?.error).toContain("0 B");
+    }
+
+    const svgPayload = await loadFileDiff(repoDir, {
+      id: "untracked:assets/new.svg",
+      path: "assets/new.svg",
+      section: "untracked",
+      kind: "untracked",
+      code: "U",
+      added: 1,
+      deleted: 0,
+      isBinary: false,
+    });
+    expect(svgPayload.kind).toBe("image");
+    if (svgPayload.kind === "image") {
+      if (svgPayload.image.after?.url) urlsToRevoke.push(svgPayload.image.after.url);
+      expect(svgPayload.image.isSvg).toBe(true);
+      expect(svgPayload.image.textDiff).toContain("#2563EB");
+    }
+
+    const binPayload = await loadFileDiff(repoDir, {
+      id: "unstaged:data.bin",
+      path: "data.bin",
+      section: "unstaged",
+      kind: "modified",
+      code: "M",
+      added: null,
+      deleted: null,
+      isBinary: true,
+    });
+    expect(binPayload).toEqual({
+      kind: "text",
+      content: "二进制文件，不支持文本 Diff 预览。",
+    });
+  } finally {
+    for (const url of urlsToRevoke) {
+      URL.revokeObjectURL(url);
+    }
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("对比弹窗支持图片预览、并排/切换对比、SVG 图片与文本 Diff 切换及列表图片标识", async () => {
+  const sandboxRoot = `/tmp/gitdock-img-ui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "img-ui-repo");
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+    await fs.mkdir(path.join(repoDir, "assets"), { recursive: true });
+
+    const pngBefore = createTestPngBytes(8, 8, [239, 68, 68, 255]);
+    const pngAfter = createTestPngBytes(16, 16, [59, 130, 246, 255]);
+    const pngRemoved = createTestPngBytes(6, 6, [16, 185, 129, 255]);
+    const svgBefore = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="#111111"/></svg>\n';
+    const svgAfter = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="12" fill="#2563EB"/></svg>\n';
+
+    // 工作区文件（用于 readWorktreeImageSide）
+    await fs.writeFile(path.join(repoDir, "assets", "logo.png"), pngAfter);
+    await fs.writeFile(path.join(repoDir, "assets", "new.png"), pngAfter);
+    await fs.writeFile(path.join(repoDir, "assets", "badge.svg"), svgAfter);
+    await fs.writeFile(path.join(repoDir, "raw.bin"), new Uint8Array([0, 7, 8, 0, 9]));
+
+    const oidLogoV1 = "1111111111111111111111111111111111111111";
+    const oidLogoV2 = "2222222222222222222222222222222222222222";
+    const oidOldPng = "3333333333333333333333333333333333333333";
+    const oidSvgV1 = "4444444444444444444444444444444444444444";
+
+    const encoder = new TextEncoder();
+    const blobStore: Record<string, Uint8Array> = {
+      [oidLogoV1]: pngBefore,
+      [oidLogoV2]: pngAfter,
+      [oidOldPng]: pngRemoved,
+      [oidSvgV1]: encoder.encode(svgBefore),
+    };
+    const specToOid: Record<string, string> = {
+      ":0:assets/logo.png": oidLogoV1,
+      ":0:assets/old.png": oidOldPng,
+      ":0:assets/badge.svg": oidSvgV1,
+      "2222222222222222222222222222222222222222^1:assets/logo.png": oidLogoV1,
+      "2222222222222222222222222222222222222222:assets/logo.png": oidLogoV2,
+    };
+
+    const unpackDirsUsed = new Set<string>();
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_img", name: "img-ui-repo", path: repoDir, collapsed: false },
+        ]),
+        "gitdock.changesViewMode.v1": "flat",
+      },
+      modules: {
+        process: {
+          run: async (_cmd: string, args?: string[], options?: { cwd?: string }) => {
+            const list = args ?? [];
+            const joined = list.join(" ");
+
+            if (joined.includes(" log ")) {
+              const items = [
+                "2222222222222222222222222222222222222222\x1f2222222\x1f1111111111111111111111111111111111111111\x1fUI Tester\x1fui@example.com\x1f2026-12-08T10:00:00+08:00\x1f1 hour ago\x1fHEAD -> main\x1fstyle: update logo image\x1e",
+                "1111111111111111111111111111111111111111\x1f1111111\x1f\x1fUI Tester\x1fui@example.com\x1f2026-12-08T09:00:00+08:00\x1f2 hours ago\x1f\x1fchore: base images\x1e",
+              ];
+              return { code: 0, signal: null, stdout: items.join("\n"), stderr: "" };
+            }
+
+            if (joined.includes(" show -s --format=%B ")) {
+              return { code: 0, signal: null, stdout: "style: update logo image\n", stderr: "" };
+            }
+
+            if (joined.includes(" show ") && joined.includes(" --numstat ")) {
+              return { code: 0, signal: null, stdout: "-\t-\tassets/logo.png\0", stderr: "" };
+            }
+
+            if (joined.includes(" show ") && joined.includes(" --name-status ")) {
+              return { code: 0, signal: null, stdout: "M\0assets/logo.png\0", stderr: "" };
+            }
+
+            if (joined.includes(" status --porcelain=v1 ")) {
+              return {
+                code: 0,
+                signal: null,
+                stdout: [
+                  "## main",
+                  " M assets/logo.png",
+                  " D assets/old.png",
+                  " M assets/badge.svg",
+                  " M raw.bin",
+                  "?? assets/new.png",
+                  "",
+                ].join("\0"),
+                stderr: "",
+              };
+            }
+
+            if (joined.includes(" diff --numstat ")) {
+              return {
+                code: 0,
+                signal: null,
+                stdout: [
+                  "-\t-\tassets/logo.png",
+                  "-\t-\tassets/old.png",
+                  "1\t1\tassets/badge.svg",
+                  "-\t-\traw.bin",
+                  "",
+                ].join("\0"),
+                stderr: "",
+              };
+            }
+
+            if (joined.includes(" diff -- assets/badge.svg")) {
+              return {
+                code: 0,
+                signal: null,
+                stdout: [
+                  "diff --git a/assets/badge.svg b/assets/badge.svg",
+                  "@@ -1 +1 @@",
+                  `-${svgBefore.trim()}`,
+                  `+${svgAfter.trim()}`,
+                ].join("\n"),
+                stderr: "",
+              };
+            }
+
+            if (joined.includes(" rev-parse --verify --quiet ")) {
+              const spec = list[list.length - 1] ?? "";
+              const oid = specToOid[spec];
+              if (!oid) return { code: 1, signal: null, stdout: "", stderr: "" };
+              return { code: 0, signal: null, stdout: `${oid}\n`, stderr: "" };
+            }
+
+            if (joined.includes(" rev-parse --absolute-git-dir")) {
+              return { code: 0, signal: null, stdout: `${path.join(repoDir, ".git")}\n`, stderr: "" };
+            }
+
+            if (joined.includes(" cat-file -t ")) {
+              const oid = list[list.length - 1] ?? "";
+              return blobStore[oid]
+                ? { code: 0, signal: null, stdout: "blob\n", stderr: "" }
+                : { code: 1, signal: null, stdout: "", stderr: "" };
+            }
+
+            if (joined.includes(" cat-file -s ")) {
+              const oid = list[list.length - 1] ?? "";
+              const data = blobStore[oid];
+              return data
+                ? { code: 0, signal: null, stdout: `${data.byteLength}\n`, stderr: "" }
+                : { code: 1, signal: null, stdout: "", stderr: "" };
+            }
+
+            if (list.includes("unpack-file")) {
+              const oid = list[list.length - 1] ?? "";
+              const data = blobStore[oid];
+              const targetDir = options?.cwd ?? "/tmp";
+              if (!data) {
+                return { code: 128, signal: null, stdout: "", stderr: "missing blob" };
+              }
+              unpackDirsUsed.add(targetDir);
+              const fileName = `.merge_file_${oid.slice(0, 6)}_${Date.now()}`;
+              await fs.writeFile(path.join(targetDir, fileName), data);
+              return { code: 0, signal: null, stdout: `${fileName}\n`, stderr: "" };
+            }
+
+            return { code: 0, signal: null, stdout: "", stderr: "" };
+          },
+        },
+      },
+    });
+
+    await app.waitFor("id:standalone-repo-img-ui-repo", { timeout: 8000 });
+    await app.press("id:standalone-repo-img-ui-repo");
+    await app.waitFor("text:未暂存的变更", { timeout: 8000 });
+
+    // 列表右侧二进制图片显示「图片」，非图片二进制显示「二进制」
+    const listTexts = app.texts();
+    expect(listTexts).toContain("图片");
+    expect(listTexts).toContain("二进制");
+
+    // 1. 未跟踪新增 PNG：单图预览
+    await app.press("id:diff-trigger-untracked-assets/new.png");
+    await app.waitFor("id:diff-preview-dialog", { timeout: 5000 });
+    await app.waitFor("id:diff-image-after", { timeout: 5000 });
+    expect(app.texts()).toContain("新增");
+    expect(app.shows("id:diff-image-before")).toBe(false);
+    expect(app.texts()).not.toContain("二进制文件，不支持文本 Diff 预览。");
+    await app.press("id:close-diff-dialog-btn");
+    await app.waitFor("id:diff-preview-dialog", { state: "gone", timeout: 3000 });
+
+    // 2. 已修改 PNG：并排对比 + 切换对比
+    await app.press("id:diff-trigger-unstaged-assets/logo.png");
+    await app.waitFor("id:diff-preview-dialog", { timeout: 5000 });
+    await app.waitFor("id:diff-image-before", { timeout: 5000 });
+    await app.waitFor("id:diff-image-after", { timeout: 5000 });
+    expect(app.texts()).toContain("并排对比");
+    expect(app.texts()).toContain("切换对比");
+
+    await app.press("id:diff-compare-mode-toggle");
+    await app.waitFor("id:diff-image-toggle-before", { timeout: 3000 });
+    expect(app.shows("id:diff-image-after")).toBe(true);
+    expect(app.shows("id:diff-image-before")).toBe(false);
+
+    await app.press("id:diff-image-toggle-before");
+    await app.waitFor("id:diff-image-before", { timeout: 3000 });
+    expect(app.shows("id:diff-image-after")).toBe(false);
+
+    await app.press("id:close-diff-dialog-btn");
+    await app.waitFor("id:diff-preview-dialog", { state: "gone", timeout: 3000 });
+
+    // 3. 已删除 PNG：单图预览（变更前）
+    await app.press("id:diff-trigger-unstaged-assets/old.png");
+    await app.waitFor("id:diff-preview-dialog", { timeout: 5000 });
+    await app.waitFor("id:diff-image-before", { timeout: 5000 });
+    expect(app.texts()).toContain("已删除");
+    expect(app.shows("id:diff-image-after")).toBe(false);
+    await app.press("id:close-diff-dialog-btn");
+    await app.waitFor("id:diff-preview-dialog", { state: "gone", timeout: 3000 });
+
+    // 4. SVG 图片：默认图片预览，并可切换到文本 Diff
+    await app.press("id:diff-trigger-unstaged-assets/badge.svg");
+    await app.waitFor("id:diff-preview-dialog", { timeout: 5000 });
+    await app.waitFor("id:diff-image-preview", { timeout: 5000 });
+    expect(app.shows("id:diff-tab-image")).toBe(true);
+    expect(app.shows("id:diff-tab-text")).toBe(true);
+
+    await app.press("id:diff-tab-text");
+    await app.waitFor("id:diff-scroll", { timeout: 3000 });
+    expect(app.shows("id:diff-image-preview")).toBe(false);
+
+    await app.press("id:diff-tab-image");
+    await app.waitFor("id:diff-image-preview", { timeout: 3000 });
+    await app.press("id:close-diff-dialog-btn");
+    await app.waitFor("id:diff-preview-dialog", { state: "gone", timeout: 3000 });
+
+    // 5. 非图片二进制文件仍提示不支持文本 Diff
+    await app.press("id:diff-trigger-unstaged-raw.bin");
+    await app.waitFor("id:diff-preview-dialog", { timeout: 5000 });
+    await app.waitFor("text:二进制文件，不支持文本 Diff 预览。", { timeout: 3000 });
+    await app.press("id:close-diff-dialog-btn");
+    await app.waitFor("id:diff-preview-dialog", { state: "gone", timeout: 3000 });
+
+    // 6. 历史提交中的图片对比
+    await app.press("text:style: update logo image");
+    await app.waitFor("id:commit-detail-panel", { timeout: 5000 });
+    await app.waitFor("id:commit-file-assets/logo.png", { timeout: 5000 });
+    await app.press("id:commit-file-assets/logo.png");
+    await app.waitFor("id:diff-preview-dialog", { timeout: 5000 });
+    await app.waitFor("id:diff-image-before", { timeout: 5000 });
+    await app.waitFor("id:diff-image-after", { timeout: 5000 });
+    await app.press("id:close-diff-dialog-btn");
+    await app.waitFor("id:diff-preview-dialog", { state: "gone", timeout: 3000 });
+
+    // 验证所有 unpack-file 临时文件均已被清理
+    expect(unpackDirsUsed.size).toBeGreaterThan(0);
+    for (const dir of unpackDirsUsed) {
+      const entries = await fs.readdir(dir);
+      expect(entries.some((name) => name.startsWith(".merge_file_"))).toBe(false);
+    }
   } finally {
     await removeDirRecursive(sandboxRoot);
   }

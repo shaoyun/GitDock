@@ -5,7 +5,7 @@ import branchIcon from "../../assets/menu-branch.svg";
 import cherryPickIcon from "../../assets/menu-cherry-pick.svg";
 import tagIcon from "../../assets/menu-tag.svg";
 import type { CommitGraphRow } from "../services/gitGraphLayout";
-import { loadGitBranches } from "../services/gitRepoService";
+import { isImageFilePath, loadGitBranches } from "../services/gitRepoService";
 import { MAX_COMMIT_DETAIL_HEIGHT, MIN_COMMIT_DETAIL_HEIGHT } from "../services/storage";
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
@@ -388,7 +388,15 @@ function CommitFileRow(props: {
           </View>
         }
       >
-        <Text class="shrink-0 text-[10px] text-zinc-500 dark:text-zinc-400">二进制</Text>
+        <Text
+          class="shrink-0 text-[10px]"
+          classList={{
+            "font-medium text-sky-600 dark:text-sky-400": isImageFilePath(props.file().path),
+            "text-zinc-500 dark:text-zinc-400": !isImageFilePath(props.file().path),
+          }}
+        >
+          {isImageFilePath(props.file().path) ? "图片" : "二进制"}
+        </Text>
       </If>
     </Button>
   );

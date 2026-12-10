@@ -39,11 +39,13 @@ import {
 import type {
   BranchDialogTarget,
   CommitActionDialogTarget,
+  FileDiffPayload,
   GitChangesSummary,
   GitCommitDetail,
   GitCommitFileStat,
   GitCommitItem,
   GitFileChange,
+  ImageDiffPreviewData,
 } from "../types";
 import type { WorkspaceStore } from "./workspaceStore";
 
@@ -56,8 +58,30 @@ export interface ActionStatus {
 export interface DiffPreviewState {
   filePath: string;
   sectionLabel: string;
+  kind: "text" | "image";
   content: string;
+  image: ImageDiffPreviewData | null;
   loading: boolean;
+}
+
+function revokeBlobUrl(url: string | null | undefined): void {
+  if (!url || !url.startsWith("blob:")) return;
+  try {
+    URL.revokeObjectURL(url);
+  } catch {
+    // 忽略已释放或不可撤销的 URL
+  }
+}
+
+function revokeImageDiffUrls(image: ImageDiffPreviewData | null | undefined): void {
+  if (!image) return;
+  revokeBlobUrl(image.before?.url);
+  revokeBlobUrl(image.after?.url);
+}
+
+function revokeDiffPreviewState(state: DiffPreviewState | null): void {
+  if (!state) return;
+  revokeImageDiffUrls(state.image);
 }
 
 export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
@@ -296,6 +320,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
       actionStatus.set(null);
       historyActionStatus.set(null);
       commitActionDialogTarget.set(null);
+      revokeDiffPreviewState(diffPreview());
       diffPreview.set(null);
     });
 
@@ -490,7 +515,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
   const openDiffWithLoader = async (
     filePath: string,
     sectionLabel: string,
-    loader: (repoPath: string) => Promise<string>,
+    loader: (repoPath: string) => Promise<FileDiffPayload>,
   ): Promise<void> => {
     const repoPath = currentRepoPath;
     if (!repoPath) return;
@@ -498,28 +523,51 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
     diffGeneration += 1;
     const gen = diffGeneration;
 
+    revokeDiffPreviewState(diffPreview());
     diffPreview.set({
       filePath,
       sectionLabel,
+      kind: "text",
       content: "",
+      image: null,
       loading: true,
     });
 
     try {
-      const content = await loader(repoPath);
-      if (gen !== diffGeneration || currentRepoPath !== repoPath) return;
-      diffPreview.set({
-        filePath,
-        sectionLabel,
-        content,
-        loading: false,
-      });
+      const payload = await loader(repoPath);
+      if (gen !== diffGeneration || currentRepoPath !== repoPath) {
+        if (payload.kind === "image") {
+          revokeImageDiffUrls(payload.image);
+        }
+        return;
+      }
+      if (payload.kind === "image") {
+        diffPreview.set({
+          filePath,
+          sectionLabel,
+          kind: "image",
+          content: payload.image.textDiff ?? "",
+          image: payload.image,
+          loading: false,
+        });
+      } else {
+        diffPreview.set({
+          filePath,
+          sectionLabel,
+          kind: "text",
+          content: payload.content,
+          image: null,
+          loading: false,
+        });
+      }
     } catch (err) {
       if (gen !== diffGeneration || currentRepoPath !== repoPath) return;
       diffPreview.set({
         filePath,
         sectionLabel,
+        kind: "text",
         content: err instanceof Error ? err.message : "加载 Diff 失败",
+        image: null,
         loading: false,
       });
     }
@@ -556,6 +604,7 @@ export function createRepoDetailStore(workspaceStore: WorkspaceStore) {
 
   const closeFileDiff = (): void => {
     diffGeneration += 1;
+    revokeDiffPreviewState(diffPreview());
     diffPreview.set(null);
   };
 
