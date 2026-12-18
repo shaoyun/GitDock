@@ -5,6 +5,7 @@ import "./assets/fonts/GoogleSans-Regular.ttf";
 import "./assets/fonts/GoogleSans-Medium.ttf";
 import "./assets/fonts/GoogleSans-SemiBold.ttf";
 import "./assets/fonts/GoogleSans-Bold.ttf";
+import { AboutDialog } from "./src/components/AboutDialog";
 import { AddProjectDialog } from "./src/components/AddProjectDialog";
 import { BranchManagerDialog } from "./src/components/BranchManagerDialog";
 import { CommitActionDialog } from "./src/components/CommitActionDialog";
@@ -35,7 +36,7 @@ function WorkspaceShell() {
       {
         label: "GitDock",
         submenu: [
-          { role: "about" },
+          { label: "关于 GitDock", onSelect: () => store.aboutDialogOpen.set(true) },
           { type: "separator" },
           { role: "hide" },
           { role: "hideOthers" },
@@ -133,6 +134,7 @@ function WorkspaceShell() {
         </ResizablePanel>
       </ResizablePanelGroup>
       <AddProjectDialog store={store} />
+      <AboutDialog store={store} />
       <DiffPreviewDialog detailStore={detailStore} />
       <BranchManagerDialog detailStore={detailStore} />
       <CommitActionDialog detailStore={detailStore} />

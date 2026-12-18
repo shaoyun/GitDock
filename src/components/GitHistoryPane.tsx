@@ -1,5 +1,5 @@
 import { Canvas, colorScheme, Scroll, Text, View } from "nsh";
-import { AlertDialog, Button, Input, ResizablePanel, ResizablePanelGroup } from "nsh/base";
+import { AlertDialog, Button, Input, ResizablePanel, ResizablePanelGroup, Tooltip } from "nsh/base";
 import { currentWindow, Menu } from "nsh/desktop";
 import branchIcon from "../../assets/menu-branch.svg";
 import cherryPickIcon from "../../assets/menu-cherry-pick.svg";
@@ -10,7 +10,7 @@ import { MAX_COMMIT_DETAIL_HEIGHT, MIN_COMMIT_DETAIL_HEIGHT } from "../services/
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
 import type { GitCommitFileStat, GitRefBadge } from "../types";
-import { ChevronIcon, GitBranchIcon, SidebarRightIcon } from "./Icons";
+import { ChevronIcon, GitBranchIcon, SidebarRightIcon, TagIcon } from "./Icons";
 
 export interface GitHistoryPaneProps {
   workspaceStore: WorkspaceStore;
@@ -44,11 +44,20 @@ function laneX(col: number): number {
   return LANE_OFFSET_X + col * LANE_SPACING;
 }
 
-function RefBadge(props: { badge: () => GitRefBadge }) {
+function RefBadge(props: { badge: () => GitRefBadge; allowFullWidth?: boolean }) {
   return (
     <View
-      class="max-w-[160px] shrink-0 overflow-hidden rounded-full border px-1.5 py-0.5"
+      tooltip={
+        <Tooltip class="rounded-md border border-zinc-200 bg-white px-2 py-1 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+          <Text class="text-[11px] text-zinc-700 dark:text-zinc-200">
+            {props.badge().name}
+          </Text>
+        </Tooltip>
+      }
+      class="shrink-0 flex-row items-center gap-1 overflow-hidden rounded-full border px-1.5 py-0.5"
       classList={{
+        "max-w-[160px]": !props.allowFullWidth,
+        "max-w-full": Boolean(props.allowFullWidth),
         "border-blue-600 bg-blue-600 dark:border-blue-500 dark:bg-blue-500":
           props.badge().kind === "head",
         "border-sky-200 bg-sky-50 dark:border-sky-800/70 dark:bg-sky-950/60":
@@ -59,9 +68,12 @@ function RefBadge(props: { badge: () => GitRefBadge }) {
           props.badge().kind === "tag",
       }}
     >
+      <If when={props.badge().kind === "tag"}>
+        <TagIcon size={10} />
+      </If>
       <Text
         style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
-        class="text-[10px] font-medium"
+        class="min-w-0 shrink text-[10px] font-medium leading-[12px]"
         classList={{
           "font-semibold text-white": props.badge().kind === "head",
           "text-sky-700 dark:text-sky-300": props.badge().kind === "branch",
@@ -69,7 +81,7 @@ function RefBadge(props: { badge: () => GitRefBadge }) {
           "text-emerald-700 dark:text-emerald-300": props.badge().kind === "tag",
         }}
       >
-        {props.badge().kind === "tag" ? `🏷 ${props.badge().name}` : props.badge().name}
+        {props.badge().name}
       </Text>
     </View>
   );
@@ -177,7 +189,9 @@ function CommitRow(props: {
     props.detailStore.selectedCommitHash() === props.row().commit.hash;
   const orderedRefs = () => orderRefBadges(props.row().commit.refs);
   const visibleRefs = () => orderedRefs().slice(0, MAX_INLINE_REF_BADGES);
-  const hiddenRefCount = () => Math.max(0, orderedRefs().length - MAX_INLINE_REF_BADGES);
+  const hiddenRefs = () => orderedRefs().slice(MAX_INLINE_REF_BADGES);
+  const hiddenRefCount = () => hiddenRefs().length;
+  const hiddenRefsTooltip = () => hiddenRefs().map((b) => b.name).join(" · ");
 
   const confirmCherryPick = async () => {
     const commit = props.row().commit;
@@ -274,9 +288,16 @@ function CommitRow(props: {
             <If when={hiddenRefCount() > 0}>
               <View
                 testID={`commit-refs-more-${props.row().commit.shortHash}`}
+                tooltip={
+                  <Tooltip class="rounded-md border border-zinc-200 bg-white px-2 py-1 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+                    <Text class="text-[11px] text-zinc-700 dark:text-zinc-200">
+                      {hiddenRefsTooltip()}
+                    </Text>
+                  </Tooltip>
+                }
                 class="shrink-0 rounded-full border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 dark:border-zinc-700 dark:bg-zinc-800"
               >
-                <Text class="text-[10px] font-medium text-zinc-600 dark:text-zinc-300">
+                <Text class="text-[10px] font-medium leading-[12px] text-zinc-600 dark:text-zinc-300">
                   {`+${hiddenRefCount()}`}
                 </Text>
               </View>
@@ -833,7 +854,7 @@ export function GitHistoryPane(props: GitHistoryPaneProps) {
                                             of={orderRefBadges(item().refs)}
                                             key={(b) => `${b.kind}:${b.name}`}
                                           >
-                                            {(badge) => <RefBadge badge={badge} />}
+                                            {(badge) => <RefBadge badge={badge} allowFullWidth />}
                                           </Each>
                                         </View>
                                       </If>

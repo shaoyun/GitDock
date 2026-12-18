@@ -83,6 +83,7 @@ export function createWorkspaceStore() {
   const selectedRepo = signal<SelectedRepo | null>(null);
   const sidebarWidth = signal<number>(DEFAULT_SIDEBAR_WIDTH);
   const addDialogOpen = signal(false);
+  const aboutDialogOpen = signal(false);
   const isRefreshingAll = signal(false);
   const statusRefreshNonce = signal(0);
 
@@ -404,6 +405,7 @@ export function createWorkspaceStore() {
     selectedRepo,
     sidebarWidth,
     addDialogOpen,
+    aboutDialogOpen,
     isRefreshingAll,
     statusRefreshNonce,
     filteredProjects,

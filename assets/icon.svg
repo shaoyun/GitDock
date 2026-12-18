@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>GitDock</title>
+  <defs>
+    <path id="tile" d="M390 100H634C735 100 786 100 837 131C861 146 878 163 893 187C924 238 924 289 924 390V634C924 735 924 786 893 837C878 861 861 878 837 893C786 924 735 924 634 924H390C289 924 238 924 187 893C163 878 146 861 131 837C100 786 100 735 100 634V390C100 289 100 238 131 187C146 163 163 146 187 131C238 100 289 100 390 100Z"/>
+    <linearGradient id="blue" x1=".35" y1="0" x2=".6" y2="1">
+      <stop stop-color="#368aff"/>
+      <stop offset=".52" stop-color="#1458ed"/>
+      <stop offset="1" stop-color="#092aa9"/>
+    </linearGradient>
+    <radialGradient id="light" cx=".06" cy="0" r=".86">
+      <stop stop-color="#75e8ff" stop-opacity=".7"/>
+      <stop offset="1" stop-color="#52aeff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".56"/>
+      <stop offset=".6" stop-color="#fff" stop-opacity=".06"/>
+      <stop offset="1" stop-color="#001a77" stop-opacity=".5"/>
+    </linearGradient>
+    <linearGradient id="mint" gradientUnits="userSpaceOnUse" x1="410" y1="630" x2="730" y2="250">
+      <stop stop-color="#2de3c1"/>
+      <stop offset="1" stop-color="#a0ffdb"/>
+    </linearGradient>
+    <linearGradient id="porcelain" x2=".2" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#e5f3ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dy="13" dx="0" stdDeviation="14" flood-color="#000" flood-opacity=".26"/>
+    </filter>
+    <filter id="lift" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dy="12" dx="0" stdDeviation="11" flood-color="#001557" flood-opacity=".35"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <use href="#tile" fill="url(#blue)"/>
+    <use href="#tile" fill="url(#light)" stroke="url(#rim)" stroke-width="5"/>
+  </g>
+  <g transform="translate(512 512) scale(.91) translate(-512 -512)" filter="url(#lift)">
+    <path d="M372 631C410 478 702 602 702 356" fill="none" stroke="url(#mint)" stroke-width="76"/>
+    <circle cx="702" cy="356" r="102" fill="url(#mint)"/>
+    <path fill="url(#porcelain)" fill-rule="evenodd" d="M334 425.66a102 102 0 1 1 76 0V598.34a102 102 0 1 1-76 0Z
+      M418 331a46 46 0 1 0-92 0a46 46 0 1 0 92 0
+      M418 693a46 46 0 1 0-92 0a46 46 0 1 0 92 0"/>
+  </g>
+</svg>

@@ -369,3 +369,44 @@ export function CloseIcon(props: VectorIconProps) {
     />
   );
 }
+
+/**
+ * 原生 Canvas 矢量绘制 Git 标签图标，避免系统 emoji 基线偏高导致徽标文字垂直不居中。
+ */
+export function TagIcon(props: VectorIconProps) {
+  const size = () => props.size ?? 10;
+
+  return (
+    <Canvas
+      testID={props.testID}
+      style={{ width: size(), height: size() }}
+      class="shrink-0"
+      draw={(cx, { width, height }) => {
+        cx.scale(width / 16, height / 16);
+
+        const dark = colorScheme() === "dark";
+        const stroke = dark ? "#6EE7B7" : "#047857";
+        cx.strokeStyle = stroke;
+        cx.fillStyle = stroke;
+        cx.lineWidth = 1.6;
+        cx.lineCap = "round";
+        cx.lineJoin = "round";
+
+        // 简化标签外轮廓（左上孔洞 + 右下尖角）
+        cx.beginPath();
+        cx.moveTo(2.5, 2.5);
+        cx.lineTo(7.4, 2.5);
+        cx.lineTo(13.5, 8.6);
+        cx.lineTo(8.6, 13.5);
+        cx.lineTo(2.5, 7.4);
+        cx.closePath();
+        cx.stroke();
+
+        // 标签孔洞圆点
+        cx.beginPath();
+        cx.arc(5.5, 5.5, 1.05, 0, Math.PI * 2);
+        cx.fill();
+      }}
+    />
+  );
+}

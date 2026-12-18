@@ -623,7 +623,7 @@ test("选中仓库后中列显示 Git 历史与提交详情，右列显示变更
     expect(historyTexts).toContain("ddddddd");
     expect(historyTexts).toContain("feat/graph");
     expect(historyTexts).toContain("ccccccc");
-    expect(historyTexts).toContain("🏷 v0.1.0");
+    expect(historyTexts).toContain("v0.1.0");
     expect(historyTexts).toContain("chore: 初始化项目仓库");
     expect(app.shows("id:commit-graph-bbbbbbb")).toBe(true);
     expect(app.shows("id:commit-graph-ddddddd")).toBe(true);
@@ -1349,7 +1349,7 @@ test("提交历史条目右键菜单支持 Cherry-Pick、从此提交新建分�
     expect(
       recordedCommands.some((c) => c.endsWith(`tag v0.2.0 ${normalHash}`)),
     ).toBe(true);
-    await app.waitFor("text:🏷 v0.2.0", { timeout: 5000 });
+    await app.waitFor("text:v0.2.0", { timeout: 5000 });
 
     // 8. 新建标签（带说明的附注标签）
     await app.rightClick(`id:commit-item-${normalShort}`);
@@ -1362,7 +1362,7 @@ test("提交历史条目右键菜单支持 Cherry-Pick、从此提交新建分�
     expect(
       recordedCommands.some((c) => c.endsWith(`tag -a v0.3.0 -m Release 0.3.0 ${normalHash}`)),
     ).toBe(true);
-    await app.waitFor("text:🏷 v0.3.0", { timeout: 5000 });
+    await app.waitFor("text:v0.3.0", { timeout: 5000 });
   } finally {
     await removeDirRecursive(sandboxRoot);
   }
