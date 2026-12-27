@@ -63,6 +63,31 @@ function isSameQuickStatus(
   );
 }
 
+/** 将 fromId 移动到 targetId 之前或之后；无效或无需移动时返回原列表。 */
+export function reorderProjectList(
+  list: ProjectConfig[],
+  fromId: string,
+  targetId: string,
+  placeAfter: boolean,
+): ProjectConfig[] {
+  if (!fromId || !targetId || fromId === targetId) return list;
+  const fromIndex = list.findIndex((p) => p.id === fromId);
+  const targetIndex = list.findIndex((p) => p.id === targetId);
+  if (fromIndex < 0 || targetIndex < 0) return list;
+
+  const next = list.slice();
+  const [moved] = next.splice(fromIndex, 1);
+  let insertAt = next.findIndex((p) => p.id === targetId);
+  if (insertAt < 0) return list;
+  if (placeAfter) insertAt += 1;
+  next.splice(insertAt, 0, moved);
+
+  if (next.every((item, index) => item.id === list[index]?.id)) {
+    return list;
+  }
+  return next;
+}
+
 function resolveUpdatedBranch(prev: RepoInfo, parsed: ParsedRepoQuickStatus): string {
   if (
     parsed.isDetached &&
@@ -237,6 +262,26 @@ export function createWorkspaceStore() {
     );
     projects.set(nextList);
     await saveProjects(nextList);
+  };
+
+  const reorderProjects = async (
+    fromId: string,
+    targetId: string,
+    placeAfter: boolean,
+  ): Promise<void> => {
+    const nextList = reorderProjectList(projects(), fromId, targetId, placeAfter);
+    if (nextList === projects()) return;
+    projects.set(nextList);
+    await saveProjects(nextList);
+  };
+
+  const moveProjectBy = async (projectId: string, delta: number): Promise<void> => {
+    const list = projects();
+    const index = list.findIndex((p) => p.id === projectId);
+    const targetIndex = index + delta;
+    if (index < 0 || targetIndex < 0 || targetIndex >= list.length) return;
+    const targetId = list[targetIndex].id;
+    await reorderProjects(projectId, targetId, delta > 0);
   };
 
   const selectRepo = (projectId: string, repoPath: string): void => {
@@ -415,6 +460,8 @@ export function createWorkspaceStore() {
     addProject,
     removeProject,
     toggleProjectCollapsed,
+    reorderProjects,
+    moveProjectBy,
     refreshProject,
     refreshAll,
     applyRepoStatuses,

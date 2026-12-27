@@ -1,4 +1,4 @@
-import { Text, View, Scroll } from "nsh";
+import { signal, Text, View, Scroll } from "nsh";
 import { AlertDialog, Button, Input, Tooltip } from "nsh/base";
 import { currentWindow, Menu } from "nsh/desktop";
 import { revealInFinder } from "../services/macosBridge";
@@ -265,11 +265,27 @@ function RepoRow(props: {
   );
 }
 
+function asProjectId(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function ProjectDragPreview(props: { name: string }) {
+  return (
+    <View class="rounded-md border border-zinc-200 bg-white px-2.5 py-1.5 shadow-sm dark:border-zinc-700 dark:bg-zinc-800">
+      <Text class="text-[12px] font-medium text-zinc-800 dark:text-zinc-100">{props.name}</Text>
+    </View>
+  );
+}
+
 function ProjectGroup(props: {
   group: () => FilteredProjectGroup;
   store: WorkspaceStore;
   detailStore: RepoDetailStore;
 }) {
+  const dropLine = signal<"before" | "after" | null>(null);
+  const projectId = () => props.group().project.id;
+  const canReorder = () => props.store.projects().length > 1;
+
   const confirmRemoveProject = async (projectId: string, projectName: string) => {
     const { action } = await AlertDialog.show({
       title: `移除项目「${projectName}」？`,
@@ -287,6 +303,8 @@ function ProjectGroup(props: {
   const openProjectContextMenu = (pagePosition: { x: number; y: number }, isStandalone: boolean) => {
     const proj = props.group().project;
     const standaloneRepo = props.group().repos[0];
+    const list = props.store.projects();
+    const index = list.findIndex((item) => item.id === proj.id);
     Menu.popup(
       [
         ...(isStandalone && standaloneRepo
@@ -316,6 +334,25 @@ function ProjectGroup(props: {
             void revealInFinder(proj.path);
           },
         },
+        ...(list.length > 1
+          ? [
+              { type: "separator" as const },
+              {
+                label: "上移",
+                disabled: index <= 0,
+                onSelect: () => {
+                  void props.store.moveProjectBy(proj.id, -1);
+                },
+              },
+              {
+                label: "下移",
+                disabled: index < 0 || index >= list.length - 1,
+                onSelect: () => {
+                  void props.store.moveProjectBy(proj.id, 1);
+                },
+              },
+            ]
+          : []),
         { type: "separator" },
         {
           label: "删除项目…",
@@ -340,7 +377,32 @@ function ProjectGroup(props: {
   };
 
   return (
-    <View class="mb-2">
+    <View
+      testID={`project-group-${props.group().project.name}`}
+      class="relative mb-2 data-dragging:opacity-40"
+      dragValue={canReorder() ? projectId() : undefined}
+      dragPreview={<ProjectDragPreview name={props.group().project.name} />}
+      canDrop={(value) => {
+        const fromId = asProjectId(value);
+        return Boolean(fromId && fromId !== projectId());
+      }}
+      onDragOver={({ y, height }) => {
+        dropLine.set(y > height / 2 ? "after" : "before");
+      }}
+      onDragLeave={() => dropLine.set(null)}
+      onDrop={({ value, y, height }) => {
+        dropLine.set(null);
+        const fromId = asProjectId(value);
+        if (!fromId) return;
+        void props.store.reorderProjects(fromId, projectId(), y > height / 2);
+      }}
+    >
+      <If when={dropLine() === "before"}>
+        <View class="absolute left-1 right-1 top-0 z-10 h-0.5 rounded-full bg-blue-500" />
+      </If>
+      <If when={dropLine() === "after"}>
+        <View class="absolute bottom-0 left-1 right-1 z-10 h-0.5 rounded-full bg-blue-500" />
+      </If>
       <If
         when={props.group().isStandaloneRepo}
         else={

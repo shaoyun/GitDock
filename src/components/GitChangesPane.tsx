@@ -1,12 +1,39 @@
 import { signal, Scroll, Text, View } from "nsh";
-import { AlertDialog, Button, Input } from "nsh/base";
+import { AlertDialog, Button, Input, Tooltip } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import { buildCompactChangeTree, type ChangeDirNode } from "../services/changeTree";
 import { isImageFilePath } from "../services/gitRepoService";
 import type { RepoDetailStore } from "../store/repoDetailStore";
 import type { WorkspaceStore } from "../store/workspaceStore";
 import type { GitFileChange } from "../types";
-import { ChevronIcon, CloseIcon, FolderClosedIcon, FolderOpenIcon } from "./Icons";
+import {
+  ChevronIcon,
+  CloseIcon,
+  CommitIcon,
+  CommitPushIcon,
+  FolderClosedIcon,
+  FolderOpenIcon,
+  ListViewIcon,
+  MinusIcon,
+  PlusIcon,
+  PullIcon,
+  PushIcon,
+  RefreshIcon,
+  TrashIcon,
+  TreeViewIcon,
+  UndoIcon,
+} from "./Icons";
+
+const HEADER_LABEL_MIN_WIDTH = 368;
+const FOOTER_SECONDARY_LABEL_MIN_WIDTH = 348;
+
+function HintTooltip(props: { text: string }) {
+  return (
+    <Tooltip class="rounded-md border border-zinc-200 bg-white px-2 py-1 shadow-sm dark:border-zinc-700 dark:bg-zinc-900">
+      <Text class="text-[11px] text-zinc-700 dark:text-zinc-200">{props.text}</Text>
+    </Tooltip>
+  );
+}
 
 export interface GitChangesPaneProps {
   workspaceStore: WorkspaceStore;
@@ -156,11 +183,23 @@ function ChangeRow(props: {
             onPress={() => {
               void confirmDiscard();
             }}
+            tooltip={
+              <HintTooltip
+                text={
+                  props.change().section === "untracked"
+                    ? `删除未跟踪文件 ${props.change().path}`
+                    : `放弃 ${props.change().path} 的改动`
+                }
+              />
+            }
             class="size-5 items-center justify-center rounded hover:bg-red-500/15 active:bg-red-500/25 disabled:opacity-40"
           >
-            <Text class="text-[11px] text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400">
-              {props.change().section === "untracked" ? "×" : "↺"}
-            </Text>
+            <If
+              when={props.change().section === "untracked"}
+              else={<UndoIcon size={12} />}
+            >
+              <TrashIcon size={12} />
+            </If>
           </Button>
         </If>
 
@@ -174,9 +213,10 @@ function ChangeRow(props: {
               onPress={() => {
                 void props.detailStore.stageFile(props.change().path);
               }}
+              tooltip={<HintTooltip text={`暂存 ${props.change().path}`} />}
               class="size-5 items-center justify-center rounded hover:bg-zinc-300/80 active:bg-zinc-300 disabled:opacity-40 dark:hover:bg-zinc-700"
             >
-              <Text class="text-[13px] font-medium text-zinc-600 dark:text-zinc-300">+</Text>
+              <PlusIcon size={12} />
             </Button>
           }
         >
@@ -187,9 +227,10 @@ function ChangeRow(props: {
             onPress={() => {
               void props.detailStore.unstageFile(props.change().path);
             }}
+            tooltip={<HintTooltip text={`取消暂存 ${props.change().path}`} />}
             class="size-5 items-center justify-center rounded hover:bg-zinc-300/80 active:bg-zinc-300 disabled:opacity-40 dark:hover:bg-zinc-700"
           >
-            <Text class="text-[13px] font-medium text-zinc-600 dark:text-zinc-300">−</Text>
+            <MinusIcon size={12} />
           </Button>
         </If>
       </View>
@@ -256,11 +297,20 @@ function ChangeDirBranch(props: {
               void props.detailStore.stageFiles(paths);
             }
           }}
+          tooltip={
+            <HintTooltip
+              text={
+                isStaged()
+                  ? `取消暂存目录 ${props.node().displayName}`
+                  : `暂存目录 ${props.node().displayName}`
+              }
+            />
+          }
           class="size-5 shrink-0 items-center justify-center rounded hover:bg-zinc-300/80 active:bg-zinc-300 disabled:opacity-40 dark:hover:bg-zinc-700"
         >
-          <Text class="text-[13px] font-medium text-zinc-600 dark:text-zinc-300">
-            {isStaged() ? "−" : "+"}
-          </Text>
+          <If when={isStaged()} else={<PlusIcon size={12} />}>
+            <MinusIcon size={12} />
+          </If>
         </Button>
       </View>
 
@@ -341,11 +391,12 @@ function ChangeSection(props: {
             accessibilityLabel={props.actionLabel}
             disabled={props.detailStore.actionBusy()}
             onPress={props.onSectionAction}
+            tooltip={<HintTooltip text={props.actionLabel} />}
             class="size-5 items-center justify-center rounded hover:bg-zinc-200 active:bg-zinc-300 disabled:opacity-40 dark:hover:bg-zinc-800"
           >
-            <Text class="text-[13px] font-medium text-zinc-600 dark:text-zinc-300">
-              {props.actionSymbol}
-            </Text>
+            <If when={props.actionSymbol === "−"} else={<PlusIcon size={12} />}>
+              <MinusIcon size={12} />
+            </If>
           </Button>
         </View>
 
@@ -419,6 +470,18 @@ export function GitChangesPane(props: GitChangesPaneProps) {
     return ahead > 0 ? `推送 ↑${ahead}` : "推送";
   };
 
+  const pullButtonLabel = () => {
+    const behind = summary()?.behind ?? 0;
+    return behind > 0 ? `拉取 ↓${behind}` : "拉取";
+  };
+
+  const showHeaderLabels = () =>
+    props.detailStore.changesPaneWidth() >= HEADER_LABEL_MIN_WIDTH;
+  const showFooterSecondaryLabels = () =>
+    props.detailStore.changesPaneWidth() >= FOOTER_SECONDARY_LABEL_MIN_WIDTH;
+  const viewModeLabel = () =>
+    props.detailStore.changesViewMode() === "tree" ? "目录" : "平铺";
+
   const openSetUpstreamDialog = () => {
     const detail = selectedRepo();
     if (!detail) return;
@@ -472,49 +535,87 @@ export function GitChangesPane(props: GitChangesPaneProps) {
           <View class="flex-row items-center gap-1">
             <Button
               testID="toggle-changes-view-btn"
-              accessibilityLabel="切换变更展示模式（按目录分组或平铺）"
+              accessibilityLabel={`当前为${viewModeLabel()}视图，点击切换`}
+              tooltip={
+                <HintTooltip
+                  text={
+                    props.detailStore.changesViewMode() === "tree"
+                      ? "当前为目录视图，点击切换为平铺"
+                      : "当前为平铺视图，点击切换为目录"
+                  }
+                />
+              }
               onPress={() => props.detailStore.toggleChangesViewMode()}
-              class="rounded-md border px-2 py-1 active:bg-zinc-200"
+              class="flex-row items-center justify-center gap-1 rounded-md border py-1 active:bg-zinc-200"
               classList={{
+                "px-2": showHeaderLabels(),
+                "size-7 px-0": !showHeaderLabels(),
                 "border-zinc-300 bg-white hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:hover:bg-zinc-700":
                   props.detailStore.changesViewMode() === "tree",
                 "border-zinc-200/90 bg-transparent hover:bg-zinc-200/60 dark:border-zinc-800 dark:hover:bg-zinc-800":
                   props.detailStore.changesViewMode() !== "tree",
               }}
             >
-              <Text class="text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
-                {props.detailStore.changesViewMode() === "tree" ? "目录" : "平铺"}
-              </Text>
+              <If
+                when={props.detailStore.changesViewMode() === "tree"}
+                else={<ListViewIcon size={13} />}
+              >
+                <TreeViewIcon size={13} />
+              </If>
+              <If when={showHeaderLabels()}>
+                <Text class="text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
+                  {viewModeLabel()}
+                </Text>
+              </If>
             </Button>
             <Button
               testID="pull-btn"
-              accessibilityLabel="拉取远程更新"
+              accessibilityLabel={
+                (summary()?.behind ?? 0) > 0
+                  ? `拉取远程更新，落后 ${summary()?.behind} 个提交`
+                  : "拉取远程更新"
+              }
+              tooltip={<HintTooltip text={pullButtonLabel()} />}
               disabled={props.detailStore.actionBusy()}
               onPress={() => {
                 void props.detailStore.pull();
               }}
-              class="rounded-md border border-zinc-200/90 bg-white px-2 py-1 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              class="flex-row items-center justify-center gap-1 rounded-md border border-zinc-200/90 bg-white py-1 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800"
+              classList={{
+                "px-2": showHeaderLabels(),
+                "h-7 min-w-7 px-1.5": !showHeaderLabels(),
+              }}
             >
-              <Text class="text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
-                {(summary()?.behind ?? 0) > 0 ? `↓${summary()?.behind} 拉取` : "↓ 拉取"}
-              </Text>
+              <PullIcon size={13} />
+              <If when={showHeaderLabels()}>
+                <Text class="text-[11px] font-medium text-zinc-700 dark:text-zinc-200">
+                  {pullButtonLabel()}
+                </Text>
+              </If>
+              <If when={!showHeaderLabels() && (summary()?.behind ?? 0) > 0}>
+                <Text class="font-mono text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                  {`↓${summary()?.behind}`}
+                </Text>
+              </If>
             </Button>
             <Button
               testID="refresh-changes-btn"
               accessibilityLabel="刷新变更状态"
+              tooltip={<HintTooltip text="刷新变更状态" />}
               disabled={props.detailStore.changesLoading() || props.detailStore.actionBusy()}
               onPress={() => {
                 void props.detailStore.refreshChangesOnly();
               }}
               class="size-7 items-center justify-center rounded-md hover:bg-zinc-200/80 active:bg-zinc-300/80 disabled:opacity-40 dark:hover:bg-zinc-800"
             >
-              <Text class="text-[14px] text-zinc-600 dark:text-zinc-300">↻</Text>
+              <RefreshIcon size={14} />
             </Button>
           </View>
         </If>
         <Button
           testID="close-changes-pane-btn"
           accessibilityLabel="关闭变更与提交侧边栏"
+          tooltip={<HintTooltip text="关闭变更与提交侧边栏" />}
           onPress={() => props.detailStore.setChangesPaneVisible(false)}
           class="size-7 shrink-0 items-center justify-center rounded-md hover:bg-zinc-200/80 active:bg-zinc-300/80 dark:hover:bg-zinc-800"
         >
@@ -733,12 +834,14 @@ export function GitChangesPane(props: GitChangesPaneProps) {
             <View class="flex-row items-center gap-1.5">
               <Button
                 testID="commit-btn"
+                accessibilityLabel={commitButtonLabel()}
                 disabled={!canCommit()}
                 onPress={() => {
                   void props.detailStore.commit({ stageAllIfEmpty: true });
                 }}
-                class="flex-1 items-center justify-center rounded-lg bg-blue-600 px-3 py-1.5 hover:bg-blue-500 active:bg-blue-700 disabled:opacity-40"
+                class="min-w-0 flex-1 flex-row items-center justify-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 hover:bg-blue-500 active:bg-blue-700 disabled:opacity-40"
               >
+                <CommitIcon size={13} color="#FFFFFF" />
                 <Text
                   style={{ numberOfLines: 1, textOverflow: "ellipsis" }}
                   class="text-[12px] font-semibold text-white"
@@ -748,27 +851,50 @@ export function GitChangesPane(props: GitChangesPaneProps) {
               </Button>
               <Button
                 testID="commit-push-btn"
+                accessibilityLabel="提交并推送"
+                tooltip={<HintTooltip text="提交并推送" />}
                 disabled={!canCommit()}
                 onPress={() => {
                   void props.detailStore.commit({ stageAllIfEmpty: true, pushAfter: true });
                 }}
-                class="items-center justify-center rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-800/90 dark:hover:bg-zinc-700"
+                class="flex-row items-center justify-center gap-1 rounded-lg border border-zinc-200/90 bg-white py-1.5 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-800/90 dark:hover:bg-zinc-700"
+                classList={{
+                  "px-2.5": showFooterSecondaryLabels(),
+                  "size-8 px-0": !showFooterSecondaryLabels(),
+                }}
               >
-                <Text class="text-[12px] font-medium text-zinc-700 dark:text-zinc-200">
-                  提交并推送
-                </Text>
+                <CommitPushIcon size={13} />
+                <If when={showFooterSecondaryLabels()}>
+                  <Text class="text-[12px] font-medium text-zinc-700 dark:text-zinc-200">
+                    提交并推送
+                  </Text>
+                </If>
               </Button>
               <Button
                 testID="push-btn"
+                accessibilityLabel={pushButtonLabel()}
+                tooltip={<HintTooltip text={pushButtonLabel()} />}
                 disabled={props.detailStore.actionBusy()}
                 onPress={() => {
                   void props.detailStore.push();
                 }}
-                class="items-center justify-center rounded-lg border border-zinc-200/90 bg-white px-2.5 py-1.5 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-800/90 dark:hover:bg-zinc-700"
+                class="flex-row items-center justify-center gap-1 rounded-lg border border-zinc-200/90 bg-white py-1.5 hover:bg-zinc-50 active:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700/80 dark:bg-zinc-800/90 dark:hover:bg-zinc-700"
+                classList={{
+                  "px-2.5": showFooterSecondaryLabels(),
+                  "h-8 min-w-8 px-1.5": !showFooterSecondaryLabels(),
+                }}
               >
-                <Text class="text-[12px] font-medium text-zinc-700 dark:text-zinc-200">
-                  {pushButtonLabel()}
-                </Text>
+                <PushIcon size={13} />
+                <If when={showFooterSecondaryLabels()}>
+                  <Text class="text-[12px] font-medium text-zinc-700 dark:text-zinc-200">
+                    {pushButtonLabel()}
+                  </Text>
+                </If>
+                <If when={!showFooterSecondaryLabels() && (summary()?.ahead ?? 0) > 0}>
+                  <Text class="font-mono text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                    {`↑${summary()?.ahead}`}
+                  </Text>
+                </If>
               </Button>
             </View>
           </View>

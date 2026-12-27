@@ -3,6 +3,13 @@ import { Canvas, colorScheme, type CanvasRenderingContext2D } from "nsh";
 export interface VectorIconProps {
   size?: number;
   testID?: string;
+  /** 覆盖默认描边色，用于主按钮上的浅色图标 */
+  color?: string;
+}
+
+function defaultIconStroke(color?: string): string {
+  if (color) return color;
+  return colorScheme() === "dark" ? "#A1A1AA" : "#52525B";
 }
 
 function drawRoundedRect(
@@ -354,8 +361,7 @@ export function CloseIcon(props: VectorIconProps) {
       draw={(cx, { width, height }) => {
         cx.scale(width / 16, height / 16);
 
-        const dark = colorScheme() === "dark";
-        cx.strokeStyle = dark ? "#A1A1AA" : "#52525B";
+        cx.strokeStyle = defaultIconStroke(props.color);
         cx.lineWidth = 1.7;
         cx.lineCap = "round";
 
@@ -406,6 +412,265 @@ export function TagIcon(props: VectorIconProps) {
         cx.beginPath();
         cx.arc(5.5, 5.5, 1.05, 0, Math.PI * 2);
         cx.fill();
+      }}
+    />
+  );
+}
+
+function StrokeIcon(props: VectorIconProps & { draw: (cx: CanvasRenderingContext2D) => void }) {
+  const size = () => props.size ?? 14;
+
+  return (
+    <Canvas
+      testID={props.testID}
+      style={{ width: size(), height: size() }}
+      class="shrink-0"
+      draw={(cx, { width, height }) => {
+        cx.scale(width / 16, height / 16);
+        cx.strokeStyle = defaultIconStroke(props.color);
+        cx.fillStyle = defaultIconStroke(props.color);
+        cx.lineWidth = 1.6;
+        cx.lineCap = "round";
+        cx.lineJoin = "round";
+        props.draw(cx);
+      }}
+    />
+  );
+}
+
+/** 刷新：圆弧箭头，语义明确，适合工具栏仅图标展示。 */
+export function RefreshIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.arc(8, 8.2, 4.4, -0.9, Math.PI * 1.15);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(11.6, 3.4);
+        cx.lineTo(12.5, 6.5);
+        cx.lineTo(9.4, 5.7);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 拉取：向下箭头落入托盘。 */
+export function PullIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(8, 2.8);
+        cx.lineTo(8, 9.4);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(5.2, 7.1);
+        cx.lineTo(8, 10.1);
+        cx.lineTo(10.8, 7.1);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(3.4, 12.4);
+        cx.lineTo(12.6, 12.4);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 推送：向上箭头离开托盘。 */
+export function PushIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(8, 10.2);
+        cx.lineTo(8, 3.4);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(5.2, 6.2);
+        cx.lineTo(8, 3.2);
+        cx.lineTo(10.8, 6.2);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(3.4, 12.4);
+        cx.lineTo(12.6, 12.4);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 提交：对勾，表示确认写入提交。 */
+export function CommitIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(3.4, 8.3);
+        cx.lineTo(6.6, 11.4);
+        cx.lineTo(12.6, 4.6);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 提交并推送：对勾后接向上箭头。 */
+export function CommitPushIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(2.6, 8.6);
+        cx.lineTo(5.1, 11.1);
+        cx.lineTo(9.2, 6.2);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(11.4, 11.2);
+        cx.lineTo(11.4, 4.4);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(9.4, 6.3);
+        cx.lineTo(11.4, 4.1);
+        cx.lineTo(13.4, 6.3);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 目录树视图。 */
+export function TreeViewIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(4.2, 3.4);
+        cx.lineTo(4.2, 12.6);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(4.2, 5.2);
+        cx.lineTo(8.2, 5.2);
+        cx.moveTo(4.2, 8.2);
+        cx.lineTo(8.2, 8.2);
+        cx.moveTo(4.2, 11.2);
+        cx.lineTo(8.2, 11.2);
+        cx.stroke();
+        drawRoundedRect(cx, 8.4, 3.8, 4.4, 2.6, 0.6);
+        cx.stroke();
+        drawRoundedRect(cx, 8.4, 6.8, 4.4, 2.6, 0.6);
+        cx.stroke();
+        drawRoundedRect(cx, 8.4, 9.8, 4.4, 2.6, 0.6);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 平铺列表视图。 */
+export function ListViewIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        const rows = [4.4, 8, 11.6];
+        for (const y of rows) {
+          cx.beginPath();
+          cx.arc(4.2, y, 0.85, 0, Math.PI * 2);
+          cx.fill();
+          cx.beginPath();
+          cx.moveTo(6.6, y);
+          cx.lineTo(12.6, y);
+          cx.stroke();
+        }
+      }}
+    />
+  );
+}
+
+/** 暂存：加号。 */
+export function PlusIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(8, 3.6);
+        cx.lineTo(8, 12.4);
+        cx.moveTo(3.6, 8);
+        cx.lineTo(12.4, 8);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 取消暂存：减号。 */
+export function MinusIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(3.6, 8);
+        cx.lineTo(12.4, 8);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 放弃修改：回退箭头。 */
+export function UndoIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(5.2, 6.2);
+        cx.lineTo(3.2, 8.2);
+        cx.lineTo(5.2, 10.2);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(3.4, 8.2);
+        cx.lineTo(9.2, 8.2);
+        cx.arcTo(12.6, 8.2, 12.6, 11.4, 3.2);
+        cx.stroke();
+      }}
+    />
+  );
+}
+
+/** 删除未跟踪文件。 */
+export function TrashIcon(props: VectorIconProps) {
+  return (
+    <StrokeIcon
+      {...props}
+      draw={(cx) => {
+        cx.beginPath();
+        cx.moveTo(3.6, 5.2);
+        cx.lineTo(12.4, 5.2);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(6.2, 5.2);
+        cx.lineTo(6.2, 3.6);
+        cx.lineTo(9.8, 3.6);
+        cx.lineTo(9.8, 5.2);
+        cx.stroke();
+        cx.beginPath();
+        cx.moveTo(5, 5.2);
+        cx.lineTo(5.6, 12.6);
+        cx.lineTo(10.4, 12.6);
+        cx.lineTo(11, 5.2);
+        cx.stroke();
       }}
     />
   );

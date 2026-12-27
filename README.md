@@ -18,6 +18,7 @@ A **macOS multi-project Git client** built with `nsh` (TSX + QuickJS native runt
 - Add any local folder via folder picker, path input, or drag-and-drop; recursively discovers Git repositories
 - Standalone repositories open directly at the top level; multi-repo folders are grouped and collapsible
 - Filter projects, repositories, and branches in the sidebar; right-click to reveal in Finder, refresh, or remove
+- Drag projects in the left list to reorder them; the order is saved, and the context menu can also move a project up or down
 
 ### Git History
 - Color-coded Git Graph topology with distinct markers for `HEAD` and merge commits
@@ -43,6 +44,7 @@ A **macOS multi-project Git client** built with `nsh` (TSX + QuickJS native runt
 - Grouped by Staged, Unstaged, and Untracked files with Tree and Flat view modes
 - File-level and directory-level stage, unstage, and discard with line addition/deletion stats
 - Commit, Commit & Push, Pull, and Push; quick "Push & Track" and "Set Upstream" actions when upstream is missing
+- Changes pane actions use icon-plus-label buttons; semantically clear icons such as refresh and close, and secondary actions in a narrow pane, keep the icon only and explain it with a tooltip
 - Collapsible Changes & Commit pane with a toggle button in the history toolbar and persisted visibility state
 
 ## Development
