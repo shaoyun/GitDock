@@ -58,6 +58,8 @@ nsh test                       # 运行自动化测试
 nsh package --target macos     # 打包 macOS 应用，产物位于 .nsh/out/GitDock.app
 ```
 
+推送带 tag 的提交后，GitHub Actions 会生成 `GitDock-macos-<tag>.zip`，并上传到 Actions Artifact 与对应 Release。详见 `design_doc/ci/macos-tag-artifacts.md`。
+
 ## 项目结构
 
 ```
