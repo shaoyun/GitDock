@@ -1,0 +1,113 @@
+name: macOS tag artifacts
+
+on:
+  push:
+    branches:
+      - "**"
+    tags:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  detect-tag:
+    name: Detect commit tags
+    runs-on: ubuntu-latest
+    outputs:
+      has_tag: ${{ steps.tags.outputs.has_tag }}
+      tag: ${{ steps.tags.outputs.tag }}
+      safe_tag: ${{ steps.tags.outputs.safe_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag on this commit
+        id: tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --tags --force
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+          else
+            tag="$(git tag --points-at HEAD | awk 'NF' | sort -V | tail -n 1)"
+          fi
+
+          if [[ -z "${tag}" ]]; then
+            echo "has_tag=false" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            echo "当前提交没有 tag，跳过 macOS 制品生成。"
+            exit 0
+          fi
+
+          if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "tag ${tag} 不存在" >&2
+            exit 1
+          fi
+
+          tagged_commit="$(git rev-list -n 1 "refs/tags/${tag}")"
+          if [[ "${tagged_commit}" != "${GITHUB_SHA}" ]]; then
+            echo "tag ${tag} 指向 ${tagged_commit}，与当前提交 ${GITHUB_SHA} 不一致" >&2
+            exit 1
+          fi
+
+          safe_tag="$(printf '%s' "${tag}" | tr '/:' '--')"
+          echo "has_tag=true" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "safe_tag=${safe_tag}" >> "$GITHUB_OUTPUT"
+          echo "检测到 tag: ${tag}"
+
+  package-macos:
+    name: Package macOS app
+    needs: detect-tag
+    if: needs.detect-tag.outputs.has_tag == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup nsh
+        uses: native-shell/setup-nsh@v1
+        with:
+          version: "0.11.1"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Typecheck
+        run: nsh check
+
+      - name: Package macOS app
+        env:
+          GITDOCK_RELEASE_TAG: ${{ needs.detect-tag.outputs.tag }}
+          GITDOCK_BUILD_NUMBER: ${{ github.run_number }}
+        run: sh scripts/package-macos-artifact.sh
+
+      - name: Upload Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitDock-macos-${{ needs.detect-tag.outputs.safe_tag }}
+          path: dist/GitDock-macos-*.zip
+          if-no-files-found: error
+
+      - name: Publish GitHub Release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.detect-tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/GitDock-macos-*.zip --clobber
+          else
+            gh release create "$TAG" dist/GitDock-macos-*.zip --title "$TAG" --generate-notes
+          fi

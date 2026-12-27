@@ -58,6 +58,8 @@ nsh test                       # Run automated tests
 nsh package --target macos     # Package macOS app (.nsh/out/GitDock.app)
 ```
 
+Pushing a tagged commit starts GitHub Actions, which builds `GitDock-macos-<tag>.zip` and uploads it as an Actions artifact and GitHub Release asset. See `design_doc/ci/macos-tag-artifacts.md`.
+
 ## Project Structure
 
 ```
