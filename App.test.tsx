@@ -20,6 +20,8 @@ import {
   suggestNextTagName,
 } from "./src/services/gitRepoService";
 import { parseGitHeadContent } from "./src/services/gitScanner";
+import { reorderProjectList } from "./src/store/workspaceStore";
+import type { ProjectConfig } from "./src/types";
 
 async function removeDirRecursive(targetPath: string): Promise<void> {
   try {
@@ -243,6 +245,20 @@ test("buildCommitGraphLayout 正确分配分支泳道、合并边与彩色节点
   expect(layout.rows[2].edges.some((e) => e.kind === "out" && e.fromCol === 1 && e.toCol === 0)).toBe(true);
   // c2 收到来自 col 0 的入边
   expect(layout.rows[3].edges.filter((e) => e.kind === "in")).toHaveLength(1);
+});
+
+test("reorderProjectList 按目标前后位置重排项目并在无效移动时保持原顺序", () => {
+  const list: ProjectConfig[] = [
+    { id: "a", name: "A", path: "/a", collapsed: false },
+    { id: "b", name: "B", path: "/b", collapsed: false },
+    { id: "c", name: "C", path: "/c", collapsed: false },
+  ];
+
+  expect(reorderProjectList(list, "a", "c", true).map((p) => p.id)).toEqual(["b", "c", "a"]);
+  expect(reorderProjectList(list, "c", "a", false).map((p) => p.id)).toEqual(["c", "a", "b"]);
+  expect(reorderProjectList(list, "b", "a", true).map((p) => p.id)).toEqual(["a", "b", "c"]);
+  expect(reorderProjectList(list, "a", "a", true)).toBe(list);
+  expect(reorderProjectList(list, "missing", "a", false)).toBe(list);
 });
 
 test("空状态展示三列引导文案与添加项目入口", async () => {
@@ -2594,3 +2610,126 @@ test("对比弹窗支持图片预览、并排/切换对比、SVG 图片与文本
     await removeDirRecursive(sandboxRoot);
   }
 });
+
+test("左侧项目列表支持拖动排序并持久化顺序", async () => {
+  const sandboxRoot = `/tmp/gitdock-reorder-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const projectAlpha = path.join(sandboxRoot, "ReorderAlpha");
+  const projectBeta = path.join(sandboxRoot, "ReorderBeta");
+  const projectGamma = path.join(sandboxRoot, "ReorderGamma");
+
+  try {
+    await createMockGitRepo(projectAlpha, "ref: refs/heads/main\n");
+    await createMockGitRepo(projectBeta, "ref: refs/heads/main\n");
+    await createMockGitRepo(projectGamma, "ref: refs/heads/main\n");
+
+    const presetProjects = [
+      { id: "p_alpha", name: "ReorderAlpha", path: projectAlpha, collapsed: false },
+      { id: "p_beta", name: "ReorderBeta", path: projectBeta, collapsed: false },
+      { id: "p_gamma", name: "ReorderGamma", path: projectGamma, collapsed: false },
+    ];
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify(presetProjects),
+      },
+    });
+
+    await app.waitFor("id:project-group-ReorderAlpha", { timeout: 8000 });
+    await app.waitFor("id:project-group-ReorderGamma", { timeout: 8000 });
+
+    const alphaBefore = app.layout("id:project-group-ReorderAlpha");
+    const gammaBefore = app.layout("id:project-group-ReorderGamma");
+    expect(alphaBefore).not.toBeNull();
+    expect(gammaBefore).not.toBeNull();
+    expect(alphaBefore!.y).toBeLessThan(gammaBefore!.y);
+
+    const startY = alphaBefore!.y + alphaBefore!.height / 2;
+    const endY = gammaBefore!.y + gammaBefore!.height * 0.8;
+    await app.drag("id:project-group-ReorderAlpha", { x: 0, y: endY - startY });
+
+    await app.waitUntil(() => {
+      const alpha = app.layout("id:project-group-ReorderAlpha");
+      const gamma = app.layout("id:project-group-ReorderGamma");
+      return Boolean(alpha && gamma && gamma.y < alpha.y);
+    }, { timeout: 3000 });
+
+    const saved = JSON.parse(app.storage()["gitdock.projects.v1"] ?? "[]") as Array<{ id: string }>;
+    expect(saved.map((item) => item.id)).toEqual(["p_beta", "p_gamma", "p_alpha"]);
+
+    await app.press("id:standalone-repo-ReorderAlpha");
+    await app.waitFor("text:ReorderAlpha", { timeout: 3000 });
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+test("右侧变更栏按钮默认图标加文字，窄栏时按语义收起次要文字", async () => {
+  const sandboxRoot = `/tmp/gitdock-changes-btns-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "btn-repo");
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+
+    const wideApp = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_btn", name: "btn-repo", path: repoDir, collapsed: false },
+        ]),
+        "gitdock.changesWidth.v1": "380",
+      },
+    });
+
+    await appWaitSelect(wideApp, "btn-repo");
+    expect(wideApp.texts()).toContain("目录");
+    expect(wideApp.texts()).toContain("拉取");
+    expect(wideApp.texts()).toContain("提交并推送");
+    expect(wideApp.texts()).toContain("推送");
+    expect(wideApp.shows("id:toggle-changes-view-btn")).toBe(true);
+    expect(wideApp.shows("id:pull-btn")).toBe(true);
+    expect(wideApp.shows("id:refresh-changes-btn")).toBe(true);
+    expect(wideApp.shows("id:close-changes-pane-btn")).toBe(true);
+
+    const narrowApp = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_btn", name: "btn-repo", path: repoDir, collapsed: false },
+        ]),
+        "gitdock.changesWidth.v1": "300",
+      },
+    });
+
+    await appWaitSelect(narrowApp, "btn-repo");
+    const narrowTexts = narrowApp.texts();
+    expect(narrowTexts).not.toContain("目录");
+    expect(narrowTexts).not.toContain("平铺");
+    expect(narrowTexts).not.toContain("拉取");
+    expect(narrowTexts).not.toContain("提交并推送");
+    expect(narrowTexts).toContain("提交");
+    expect(narrowApp.shows("id:toggle-changes-view-btn")).toBe(true);
+    expect(narrowApp.shows("id:pull-btn")).toBe(true);
+    expect(narrowApp.shows("id:commit-push-btn")).toBe(true);
+    expect(narrowApp.shows("id:push-btn")).toBe(true);
+    expect(narrowApp.shows("id:refresh-changes-btn")).toBe(true);
+    expect(narrowApp.shows("id:close-changes-pane-btn")).toBe(true);
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
+
+async function appWaitSelect(
+  app: Awaited<ReturnType<typeof open>>,
+  repoName: string,
+): Promise<void> {
+  await app.waitFor(`id:standalone-repo-${repoName}`, { timeout: 8000 });
+  await app.press(`id:standalone-repo-${repoName}`);
+  await app.waitFor("id:commit-btn", { timeout: 5000 });
+}
