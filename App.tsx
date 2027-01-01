@@ -1,6 +1,6 @@
-import { cleanup, mount, View } from "nsh";
+import { cleanup, mount, signal, View } from "nsh";
 import { ResizablePanel, ResizablePanelGroup, Scrollbar } from "nsh/base";
-import { isAvailable, Menu, Window } from "nsh/desktop";
+import { Application, isAvailable, Menu, Window } from "nsh/desktop";
 import "./assets/fonts/GoogleSans-Regular.ttf";
 import "./assets/fonts/GoogleSans-Medium.ttf";
 import "./assets/fonts/GoogleSans-SemiBold.ttf";
@@ -20,23 +20,93 @@ import {
   MIN_CHANGES_WIDTH,
   MIN_SIDEBAR_WIDTH,
 } from "./src/services/storage";
-import { createRepoDetailStore } from "./src/store/repoDetailStore";
-import { createWorkspaceStore } from "./src/store/workspaceStore";
+import { createRepoDetailStore, type RepoDetailStore } from "./src/store/repoDetailStore";
+import { createWorkspaceStore, type WorkspaceStore } from "./src/store/workspaceStore";
 
-function WorkspaceShell() {
+function WorkspaceShell(props: { store: WorkspaceStore; detailStore: RepoDetailStore }) {
+  const repoMonitor = createRepoMonitor(props.store, props.detailStore);
+  cleanup(() => repoMonitor.dispose());
+
+  return (
+    <View class="flex-1 bg-white font-sans dark:bg-[#0D0E11]">
+      <ResizablePanelGroup
+        axis="horizontal"
+        class="min-h-0 flex-1"
+        handleClass="bg-zinc-200/90 dark:bg-zinc-800/90 group-hover:bg-blue-500/80 group-active:bg-blue-600"
+        handleAccessibilityLabel="调整分栏宽度"
+        onResize={({ sizes }) => {
+          if (typeof sizes[0] === "number") {
+            props.store.updateSidebarWidth(sizes[0]);
+          }
+          if (typeof sizes[2] === "number" && props.detailStore.changesPaneVisible()) {
+            props.detailStore.updateChangesPaneWidth(sizes[2]);
+          }
+        }}
+      >
+        <ResizablePanel
+          size={props.store.sidebarWidth()}
+          minSize={MIN_SIDEBAR_WIDTH}
+          maxSize={MAX_SIDEBAR_WIDTH}
+          fixed
+        >
+          <Sidebar store={props.store} detailStore={props.detailStore} />
+        </ResizablePanel>
+        <ResizablePanel minSize={340}>
+          <GitHistoryPane workspaceStore={props.store} detailStore={props.detailStore} />
+        </ResizablePanel>
+        <ResizablePanel
+          size={props.detailStore.changesPaneWidth()}
+          minSize={MIN_CHANGES_WIDTH}
+          maxSize={MAX_CHANGES_WIDTH}
+          fixed
+          visible={props.detailStore.changesPaneVisible()}
+        >
+          <GitChangesPane workspaceStore={props.store} detailStore={props.detailStore} />
+        </ResizablePanel>
+      </ResizablePanelGroup>
+      <AddProjectDialog store={props.store} />
+      <AboutDialog store={props.store} />
+      <DiffPreviewDialog detailStore={props.detailStore} />
+      <BranchManagerDialog detailStore={props.detailStore} />
+      <CommitActionDialog detailStore={props.detailStore} />
+    </View>
+  );
+}
+
+function App() {
   const store = createWorkspaceStore();
   const detailStore = createRepoDetailStore(store);
-  const repoMonitor = createRepoMonitor(store, detailStore);
-  cleanup(() => repoMonitor.dispose());
   void store.init();
   void detailStore.initLayout();
 
+  const mainWindowOpen = signal(true);
+
+  const showMainWindow = () => {
+    if (!mainWindowOpen()) {
+      mainWindowOpen.set(true);
+    }
+    const win = Window.get("main");
+    if (win) {
+      if (win.state()?.minimized) {
+        win.restore();
+      }
+      win.focus();
+    }
+  };
+
   if (isAvailable) {
+    cleanup(Application.on("reopen", showMainWindow));
     Menu.setApplicationMenu([
       {
         label: "GitDock",
         submenu: [
-          { label: "关于 GitDock", onSelect: () => store.aboutDialogOpen.set(true) },
+          {
+            label: "关于 GitDock",
+            onSelect: () => {
+              showMainWindow();
+              store.aboutDialogOpen.set(true);
+            },
+          },
           { type: "separator" },
           { role: "hide" },
           { role: "hideOthers" },
@@ -51,7 +121,10 @@ function WorkspaceShell() {
           {
             label: "添加项目文件夹…",
             shortcut: "mod+o",
-            onSelect: () => store.addDialogOpen.set(true),
+            onSelect: () => {
+              showMainWindow();
+              store.addDialogOpen.set(true);
+            },
           },
           {
             label: "刷新所有仓库",
@@ -91,67 +164,24 @@ function WorkspaceShell() {
           { role: "zoom" },
           { type: "separator" },
           { role: "toggleFullScreen" },
+          { type: "separator" },
+          { label: "GitDock", onSelect: showMainWindow },
         ],
       },
     ]);
   }
 
   return (
-    <View class="flex-1 bg-white font-sans dark:bg-[#0D0E11]">
-      <ResizablePanelGroup
-        axis="horizontal"
-        class="min-h-0 flex-1"
-        handleClass="bg-zinc-200/90 dark:bg-zinc-800/90 group-hover:bg-blue-500/80 group-active:bg-blue-600"
-        handleAccessibilityLabel="调整分栏宽度"
-        onResize={({ sizes }) => {
-          if (typeof sizes[0] === "number") {
-            store.updateSidebarWidth(sizes[0]);
-          }
-          if (typeof sizes[2] === "number" && detailStore.changesPaneVisible()) {
-            detailStore.updateChangesPaneWidth(sizes[2]);
-          }
-        }}
-      >
-        <ResizablePanel
-          size={store.sidebarWidth()}
-          minSize={MIN_SIDEBAR_WIDTH}
-          maxSize={MAX_SIDEBAR_WIDTH}
-          fixed
-        >
-          <Sidebar store={store} detailStore={detailStore} />
-        </ResizablePanel>
-        <ResizablePanel minSize={340}>
-          <GitHistoryPane workspaceStore={store} detailStore={detailStore} />
-        </ResizablePanel>
-        <ResizablePanel
-          size={detailStore.changesPaneWidth()}
-          minSize={MIN_CHANGES_WIDTH}
-          maxSize={MAX_CHANGES_WIDTH}
-          fixed
-          visible={detailStore.changesPaneVisible()}
-        >
-          <GitChangesPane workspaceStore={store} detailStore={detailStore} />
-        </ResizablePanel>
-      </ResizablePanelGroup>
-      <AddProjectDialog store={store} />
-      <AboutDialog store={store} />
-      <DiffPreviewDialog detailStore={detailStore} />
-      <BranchManagerDialog detailStore={detailStore} />
-      <CommitActionDialog detailStore={detailStore} />
-    </View>
-  );
-}
-
-function App() {
-  return (
     <Window
       id="main"
       title="GitDock"
+      open={mainWindowOpen()}
+      onOpenChange={({ open }) => mainWindowOpen.set(open)}
       defaultSize={{ width: 1360, height: 800 }}
       minSize={{ width: 960, height: 540 }}
       titleBar={{ style: "hidden", height: 42 }}
     >
-      <WorkspaceShell />
+      <WorkspaceShell store={store} detailStore={detailStore} />
     </Window>
   );
 }

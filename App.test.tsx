@@ -2733,3 +2733,50 @@ async function appWaitSelect(
   await app.press(`id:standalone-repo-${repoName}`);
   await app.waitFor("id:commit-btn", { timeout: 5000 });
 }
+
+test("macOS 关闭主窗体后点击 Dock 可重新打开主窗体并保留状态", async () => {
+  const sandboxRoot = `/tmp/gitdock-reopen-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const repoDir = path.join(sandboxRoot, "reopen-repo");
+
+  try {
+    await createMockGitRepo(repoDir, "ref: refs/heads/main\n");
+
+    const app = await open("./App.tsx", {
+      platform: "macos",
+      width: 1360,
+      height: 800,
+      storage: {
+        "gitdock.projects.v1": JSON.stringify([
+          { id: "p_reopen", name: "reopen-repo", path: repoDir, collapsed: false },
+        ]),
+      },
+    });
+
+    await appWaitSelect(app, "reopen-repo");
+    expect(app.windowIds()).toEqual(["main"]);
+
+    await app.window("main").pressClose();
+    expect(app.quit()).toBe(false);
+    expect(app.windowIds()).toEqual([]);
+    expect(app.window("main").state()).toBeNull();
+
+    await app.reopen();
+    expect(app.windowIds()).toEqual(["main"]);
+    expect(app.window("main").state()).not.toBeNull();
+    await app.waitFor("id:commit-btn", { timeout: 5000 });
+    await app.waitFor("id:standalone-repo-reopen-repo", { timeout: 5000 });
+
+    await app.window("main").pressClose();
+    expect(app.quit()).toBe(false);
+    expect(app.windowIds()).toEqual([]);
+    expect(app.window("main").state()).toBeNull();
+
+    await app.reopen();
+    expect(app.windowIds()).toEqual(["main"]);
+    expect(app.window("main").state()).not.toBeNull();
+    await app.waitFor("id:commit-btn", { timeout: 5000 });
+    await app.waitFor("id:standalone-repo-reopen-repo", { timeout: 5000 });
+  } finally {
+    await removeDirRecursive(sandboxRoot);
+  }
+});
